@@ -31,6 +31,7 @@ import json
 from concurrent.futures import CancelledError
 from copy import copy
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -256,6 +257,28 @@ def read_result_dataset(
         return ArtifactStressSource(store, root, file, times=times, use_patch=patch, _dataset=dataset)
     except (ArtifactError, OSError, KeyError) as error:
         raise InputError(f"cannot read open result dataset: {error}") from None
+
+
+def _sample_groups(key: str, extents, ids, names, sample_shape):
+    """``(region, slots, linear)`` for each distinct native sample shape, validated."""
+    natives = [tuple(extents[name]) for name in names]
+    plain = set(map(type, chain.from_iterable(natives))) <= {int}
+    members: Dict[tuple, List[int]] = {}
+    for slot, native in enumerate(natives):
+        members.setdefault(native if plain else (slot, native), []).append(slot)
+    groups = []
+    for native, slots in members.items():
+        native = native if plain else native[1]
+        # The artifact writer appends singleton axes to lower-rank
+        # samples, including a scalar stored alongside a vector.
+        native += (1,) * (len(sample_shape) - len(native))
+        if len(native) != len(sample_shape) or any(
+            type(size) is not int or not 1 <= size <= limit for size, limit in zip(native, sample_shape)
+        ):
+            raise ExtractionError(f"{key}: invalid sample shape for shell {ids[slots[0]]}")
+        groups.append((tuple(slice(extent) for extent in native), np.asarray(slots, dtype=np.intp),
+                       sum(size > 1 for size in native) <= 1))
+    return groups
 
 
 class ArtifactStressSource(StressSource):
@@ -576,21 +599,20 @@ class ArtifactStressSource(StressSource):
                 # Gauss points. Average exactly the samples the producer kept.
                 spatial, by_frame = shapes
                 means = np.empty(block.shape[:2])
+                ids = self.mesh.element_ids[index]
+                names = [str(eid) for eid in ids]
+                groups = None
                 for frame, stored_frame in enumerate(self._frame_ids):
-                    extents = spatial if by_frame is None else by_frame[str(stored_frame)]
-                    for slot, eid in enumerate(self.mesh.element_ids[index]):
-                        native = tuple(extents[str(eid)])
-                        sample_shape = block.shape[2:]
-                        # The artifact writer appends singleton axes to lower-rank
-                        # samples, including a scalar stored alongside a vector.
-                        native += (1,) * (len(sample_shape) - len(native))
-                        if len(native) != len(sample_shape) or any(
-                            type(size) is not int or not 1 <= size <= limit
-                            for size, limit in zip(native, sample_shape)
-                        ):
-                            raise ExtractionError(f"{key}: invalid sample shape for shell {eid}")
-                        region = tuple(slice(extent) for extent in native)
-                        means[frame, slot] = block[(frame, slot, *region)].mean()
+                    if groups is None or by_frame is not None:
+                        extents = spatial if by_frame is None else by_frame[str(stored_frame)]
+                        groups = _sample_groups(key, extents, ids, names, block.shape[2:])
+                    for region, slots, linear in groups:
+                        if linear:          # one sample axis: the same pairwise sum for every row
+                            samples = block[(frame, slots, *region)]
+                            means[frame, slots] = samples.reshape(len(slots), -1).mean(axis=1)
+                        else:
+                            for slot in slots.tolist():
+                                means[frame, slot] = block[(frame, slot, *region)].mean()
                 block = means
         if not np.isfinite(block).all():
             raise ExtractionError(f"{key}: a requested shell stress sample is missing or non-finite")
