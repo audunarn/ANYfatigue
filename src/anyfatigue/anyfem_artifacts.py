@@ -263,12 +263,13 @@ def _sample_groups(key: str, extents, ids, names, sample_shape):
     """``(region, slots, linear)`` for each distinct native sample shape, validated."""
     natives = [tuple(extents[name]) for name in names]
     plain = set(map(type, chain.from_iterable(natives))) <= {int}
-    members: Dict[tuple, List[int]] = {}
+    # Anything but plain integers is judged shell by shell; it need not be hashable.
+    members: Dict[object, List[int]] = {}
     for slot, native in enumerate(natives):
-        members.setdefault(native if plain else (slot, native), []).append(slot)
+        members.setdefault(native if plain else slot, []).append(slot)
     groups = []
-    for native, slots in members.items():
-        native = native if plain else native[1]
+    for slots in members.values():
+        native = natives[slots[0]]
         # The artifact writer appends singleton axes to lower-rank
         # samples, including a scalar stored alongside a vector.
         native += (1,) * (len(sample_shape) - len(native))

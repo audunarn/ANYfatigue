@@ -56,11 +56,11 @@ def test_grouped_means_equal_the_mean_of_every_row(tmp_path, per_frame):
     assert read(source, 60).tobytes() == expected.tobytes()
 
 
-@pytest.mark.parametrize("bad", [[13], [0], [-1], [2., 1], [True], [12, 3, 1], ["2"]])
+@pytest.mark.parametrize("bad", [[13], [0], [-1], [2., 1], [True], [12, 3, 1], ["2"], [[2]]])
 def test_an_invalid_sample_shape_is_still_refused(tmp_path, bad):
     values, shapes = cases()
     shapes["31"] = bad
-    with pytest.raises((ExtractionError, TypeError), match="shell 31|not supported"):
+    with pytest.raises(ExtractionError, match="shell 31"):
         read(reader(tmp_path, values, shapes), 60)
 
 
