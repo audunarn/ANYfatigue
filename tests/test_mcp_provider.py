@@ -143,7 +143,22 @@ def test_a_zero_range_stays_zero_with_any_factor():
     assert made["effective_range_mpa"] == 0.0 and made["unlimited"] is True
 
 
-def test_a_range_that_falls_short_of_the_requested_life_says_so():
+def test_a_range_lowered_at_the_knee_says_so():
     detail = dict(curve="F1", environment="air", thickness_mm=25, scf=1)
-    assert "shorter" in call("allowable", **detail, cycles=10000100)["note"]
+    assert "lowered" in call("allowable", **detail, cycles=10000100)["note"]
     assert "note" not in call("allowable", **detail, cycles=1e6)
+
+
+def test_a_zero_weibull_scale_stays_zero_with_any_factor():
+    made = call("weibull", curve="D", environment="air", thickness_mm=100, scf=1.7e308, scale_q_mpa=0,
+                n_cycles=0, shape_h=1, dff=1)
+    assert made["effective_scale_q_mpa"] == 0.0 and made["damage"] == 0.0
+
+
+@pytest.mark.parametrize("curve", ["B1", "C", "D", "E", "F", "F1", "F3", "G", "W1", "W3"])
+@pytest.mark.parametrize("cycles", [1.0e6, 9.99e6, 1.0e7, 10000100.0, 1.001e7, 1.0e9])
+def test_the_allowable_range_passes_miner_at_the_requested_life(curve, cycles):
+    detail = dict(curve=curve, environment="air", thickness_mm=40, scf=1.2)
+    applied = call("allowable", **detail, cycles=cycles)["stress_range_mpa"]
+    made = call("miner", **detail, dff=1, ranges_mpa=[applied], counts=[cycles], exposure_scale=1)
+    assert made["usage"] <= 1.0 + 1e-9 and made["usage"] > 0.97

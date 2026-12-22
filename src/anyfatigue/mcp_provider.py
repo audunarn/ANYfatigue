@@ -243,9 +243,16 @@ class _Session:
                                  "the effective range")
             # From the returned range: the rounded branches do not meet exactly at the knee.
             cycles = _carried(curve.cycles_to_failure(effective), "cycles to failure")
-            if cycles < requested.get("requested_cycles", 0.0) * (1.0 - 1e-9):
-                requested["note"] = ("the life at this range is shorter than requested, because the rounded curve "
-                                     "constants do not meet exactly at the knee; use a slightly lower range")
+            wanted = requested.get("requested_cycles", 0.0)
+            if cycles < wanted * (1.0 - 1e-9):
+                # The rounded branches do not meet at the knee.  With m >= 3 this
+                # factor is enough on either branch.
+                applied *= (cycles / wanted) ** (1.0 / 3.0)
+                effective = _carried(curve.effective_range(applied, scf=scf, thickness_mm=thickness),
+                                     "the effective range")
+                cycles = _carried(curve.cycles_to_failure(effective), "cycles to failure")
+                requested["note"] = ("lowered slightly so that the requested life is reached: the rounded curve "
+                                     "constants do not meet exactly at the knee")
         return {**used, **requested, "stress_range_mpa": applied, "effective_range_mpa": effective,
                 "cycles_to_failure": cycles, "unlimited": cycles is None}
 
@@ -293,10 +300,10 @@ class _Session:
                              "the Weibull scale q", zero=largest == 0.0)
             else:
                 q = float(arguments["scale_q_mpa"])
-            effective = float(curve.effective_range(q, scf=used["scf"],
-                                                    thickness_mm=used["thickness_mm"]))
+            effective = 0.0
             if q > 0.0:
-                effective = _carried(effective, "the effective Weibull scale")
+                effective = _carried(curve.effective_range(q, scf=used["scf"], thickness_mm=used["thickness_mm"]),
+                                     "the effective Weibull scale")
             damage = weibull_damage(curve, scale_q=q, shape_h=shape, n_cycles=cycles,
                                     scf=used["scf"], thickness_mm=used["thickness_mm"])
         except (OverflowError, ZeroDivisionError) as error:
