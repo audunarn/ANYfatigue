@@ -149,9 +149,12 @@ group `anymcp.providers`; no extra dependency here). Operations: `curves` (S-N
 parameters per environment), `allowable` (cycles for a stress range, or the
 reverse), `miner` (damage of a stress-range histogram) and `weibull`
 (DNV simplified method, one load condition). Stress ranges are in MPa and
-thickness in mm; environment, thickness, SCF and design fatigue factor are
-required. Limits: April 2010 S-N data only; no stress extraction, rainflow
-counting, multidirectional fatigue, custom curves or file access.
+thickness in mm. `allowable`, `miner` and `weibull` require environment,
+thickness and SCF; `miner` and `weibull` also require the design fatigue factor;
+`curves` requires only the environment. A result that overflows or underflows
+float64 is refused (`NOT_REPRESENTABLE`). Limits: April 2010 S-N data only; no
+stress extraction, rainflow counting, multidirectional fatigue, custom curves or
+file access.
 
 ## Ecosystem ownership
 

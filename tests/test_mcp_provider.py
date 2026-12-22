@@ -75,3 +75,56 @@ def test_owner_refusal_passes_through():
 def test_conforms_to_the_host():
     check = pytest.importorskip("anymcp.check")
     assert check.check_target("fatigue", "anyfatigue.mcp_provider:provider") == []
+
+
+# ------------------------------------------------- values float64 cannot carry
+BINS = {**DETAIL, "dff": 1, "exposure_scale": 1}
+WEIBULL = {**DETAIL, "dff": 1, "shape_h": 1.0, "n_cycles": 1.0e8, "scale_q_mpa": 10.0}
+
+
+@pytest.mark.parametrize("name, arguments", [
+    # log10(true damage) = 184: the cycle count overflows, so does scale * count.
+    ("miner", {**BINS, "ranges_mpa": [1e-80], "counts": [1e300], "exposure_scale": 1e300}),
+    ("miner", {**BINS, "ranges_mpa": [1e-80], "counts": [1.0]}),       # N overflows
+    ("miner", {**BINS, "ranges_mpa": [100.0], "counts": [1e-320]}),    # count underflows
+    ("miner", {**BINS, "ranges_mpa": [1e-30], "counts": [1e-200]}),    # damage underflows
+    ("miner", {**BINS, "ranges_mpa": [1e200], "counts": [0.0]}),       # 0 / 0
+    ("miner", {**BINS, "ranges_mpa": [100.0, 100.0], "counts": [1e308, 1e308],
+               "exposure_scale": 1e6}),
+    ("miner", {**BINS, "ranges_mpa": [100.0], "counts": [1e10], "dff": 1e308}),
+    ("miner", {**BINS, "scf": 1e-200, "ranges_mpa": [1e-200], "counts": [1.0]}),
+    ("allowable", {**DETAIL, "stress_range_mpa": 1e-80}),
+    ("allowable", {**DETAIL, "stress_range_mpa": 1e200}),
+    ("allowable", {**DETAIL, "scf": 1e-200, "stress_range_mpa": 1e-200}),
+    ("allowable", {**DETAIL, "scf": 1e-320, "cycles": 1e6}),
+    ("weibull", {**WEIBULL, "scale_q_mpa": 1e-80, "n_cycles": 1e300}),
+    ("weibull", {**WEIBULL, "scf": 1e-200, "scale_q_mpa": 1e-200}),
+    ("weibull", {**WEIBULL, "shape_h": 1e-3}),                          # gamma overflows
+    ("weibull", {**DETAIL, "dff": 1, "shape_h": 1e-4, "n_cycles": 1.0,
+                 "range_at_n0_mpa": 100.0, "n0": 1e8}),                 # q underflows
+    ("weibull", {**DETAIL, "dff": 1, "shape_h": 1e-4, "n_cycles": 1.0,
+                 "range_at_n0_mpa": 100.0, "n0": 2.0}),                 # q divides by zero
+    ("weibull", {**WEIBULL, "dff": 1e308, "n_cycles": 1e20}),
+    ("allowable", {**DETAIL, "stress_range_mpa": 10**400}),
+])
+def test_unrepresentable_results_are_refused(name, arguments):
+    with pytest.raises(ValueError) as caught:
+        call(name, **arguments)
+    assert getattr(caught.value, "code", None) in ("NOT_REPRESENTABLE", "BAD_ARGUMENTS")
+
+
+def test_true_zeros_are_not_refused():
+    made = call("miner", **BINS, ranges_mpa=[0.0, 100.0], counts=[10.0, 0.0])
+    assert made["damage"] == 0.0 and made["passed"]
+    assert call("miner", **{**BINS, "exposure_scale": 0}, ranges_mpa=[100.0], counts=[1.0])["damage"] == 0.0
+    assert call("weibull", **{**WEIBULL, "scale_q_mpa": 0})["damage"] == 0.0
+    assert call("weibull", **{**WEIBULL, "n_cycles": 0})["damage"] == 0.0
+
+
+@pytest.mark.parametrize("cycles", [1.0e4, 9999900.0, 10000100.0, 1.0e9])
+def test_cycles_to_failure_belongs_to_the_returned_range(cycles):
+    detail = {**DETAIL, "curve": "F1"}
+    made = call("allowable", **detail, cycles=cycles)
+    again = call("allowable", **detail, stress_range_mpa=made["stress_range_mpa"])
+    assert made["cycles_to_failure"] == again["cycles_to_failure"]
+    assert made["requested_cycles"] == cycles and not made["unlimited"]

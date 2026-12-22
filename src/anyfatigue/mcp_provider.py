@@ -14,6 +14,7 @@ when an operation runs.
 from __future__ import annotations
 
 import math
+import sys
 from typing import Any, Mapping
 
 _ENVIRONMENTS = ("air", "seawater_cp", "free_corrosion")
@@ -98,7 +99,8 @@ _GUIDE = (
     "Steps: fatigue.curves, then fatigue.allowable, fatigue.miner (histogram) or fatigue.weibull "
     "(simplified method). Damages of several load conditions add; apply the design fatigue factor to "
     "the sum. Not here: stress extraction from models, hot-spot read-out, rainflow counting, "
-    "multidirectional fatigue, custom curves, mean-stress effects."
+    "multidirectional fatigue, custom curves, mean-stress effects. Values that overflow or underflow "
+    "float64 are refused (NOT_REPRESENTABLE), never reported as zero damage."
 )
 
 
@@ -129,8 +131,11 @@ def _value(path: str, spec: Mapping[str, Any], value: Any) -> None:
     else:
         types = int if kind == "integer" else (int, float)
         ok = isinstance(value, types) and not isinstance(value, bool)
-        if ok and isinstance(value, float):
-            ok = math.isfinite(value)
+        if ok:
+            try:
+                ok = math.isfinite(value)
+            except OverflowError:  # an integer beyond float64
+                ok = False
     if ok and "enum" in spec:
         ok = value in spec["enum"]
     if ok and "minimum" in spec:
@@ -152,6 +157,28 @@ def _finite(value: float) -> float | None:
     """``None`` for an unlimited number of cycles."""
 
     return float(value) if math.isfinite(value) else None
+
+
+def _carried(value: float, what: str, *, zero: bool = False) -> float:
+    """``value`` if float64 carries it: finite, and not underflowed unless ``zero`` is true."""
+
+    value = float(value)
+    if math.isfinite(value) and (zero and value == 0.0 or value >= sys.float_info.min):
+        return value
+    raise ProviderError("NOT_REPRESENTABLE",
+                        f"{what} overflows or underflows float64 ({value!r}); "
+                        "check the units and magnitudes of the arguments")
+
+
+def _verdict(damage: float, dff: float) -> dict:
+    """The owner's design check, only on a damage and usage that were not lost."""
+
+    from .damage import design_check
+
+    damage = _carried(damage, "the damage", zero=True)
+    check = design_check(damage, dff)
+    _carried(check["usage"], "damage x dff", zero=damage == 0.0)
+    return check
 
 
 def _curve_row(curve: Any) -> dict:
@@ -203,26 +230,39 @@ class _Session:
             raise ProviderError("BAD_ARGUMENTS", "give exactly one of stress_range_mpa and cycles")
         curve, used = _detail(arguments)
         scf, thickness = used["scf"], used["thickness_mm"]
+        requested = {}
         if "cycles" in arguments:
-            cycles = float(arguments["cycles"])
-            applied = curve.allowable_range(cycles, scf=scf, thickness_mm=thickness)
+            requested = {"requested_cycles": float(arguments["cycles"])}
+            applied = _carried(curve.allowable_range(requested["requested_cycles"], scf=scf,
+                                                     thickness_mm=thickness), "the allowable range")
         else:
             applied = float(arguments["stress_range_mpa"])
         effective = float(curve.effective_range(applied, scf=scf, thickness_mm=thickness))
-        if "cycles" not in arguments:
-            cycles = _finite(curve.cycles_to_failure(effective))
-        return {**used, "stress_range_mpa": applied, "effective_range_mpa": effective,
+        cycles = None  # only a zero range never fails: these curves have no fatigue limit
+        if applied > 0.0:
+            effective = _carried(effective, "the effective range")
+            # From the returned range: the rounded branches do not meet exactly at the knee.
+            cycles = _carried(curve.cycles_to_failure(effective), "cycles to failure")
+        return {**used, **requested, "stress_range_mpa": applied, "effective_range_mpa": effective,
                 "cycles_to_failure": cycles, "unlimited": cycles is None}
 
     def _miner(self, arguments: dict) -> dict:
-        from .damage import design_check, miner_damage
+        from .damage import miner_damage
 
         ranges, counts = arguments["ranges_mpa"], arguments["counts"]
         curve, used = _detail(arguments)
         scale = float(arguments["exposure_scale"])
         result = miner_damage(ranges, counts, curve, scf=used["scf"],
                               thickness_mm=used["thickness_mm"], scale=scale)
-        check = design_check(result.total, float(arguments["dff"]))
+        for index, (r, c, e, n, d) in enumerate(zip(
+                ranges, counts, result.effective_ranges, result.cycles_to_failure, result.per_cycle)):
+            if r > 0:
+                _carried(e, f"the effective range of bin {index}")
+                _carried(n, f"cycles to failure of bin {index}")
+                if c > 0 and scale > 0:
+                    _carried(scale * float(c), f"count x exposure_scale of bin {index}")
+                    _carried(d, f"the damage of bin {index}")
+        check = _verdict(result.total, float(arguments["dff"]))
         rows = [
             {"range_mpa": float(r), "count": float(c), "effective_range_mpa": float(e),
              "cycles_to_failure": _finite(n), "damage": float(d)}
@@ -232,7 +272,7 @@ class _Session:
         return {**used, "exposure_scale": scale, **check, "bins": _page(rows, arguments)}
 
     def _weibull(self, arguments: dict) -> dict:
-        from .damage import design_check, weibull_damage, weibull_scale
+        from .damage import weibull_damage, weibull_scale
 
         from_range = "range_at_n0_mpa" in arguments or "n0" in arguments
         if from_range == ("scale_q_mpa" in arguments) or (
@@ -240,16 +280,27 @@ class _Session:
             raise ProviderError("BAD_ARGUMENTS", "give either scale_q_mpa, or both range_at_n0_mpa and n0")
         curve, used = _detail(arguments)
         shape = float(arguments["shape_h"])
-        if from_range:
-            q = weibull_scale(float(arguments["range_at_n0_mpa"]), shape, float(arguments["n0"]))
-        else:
-            q = float(arguments["scale_q_mpa"])
         cycles = float(arguments["n_cycles"])
-        damage = weibull_damage(curve, scale_q=q, shape_h=shape, n_cycles=cycles,
-                                scf=used["scf"], thickness_mm=used["thickness_mm"])
-        effective = float(curve.effective_range(q, scf=used["scf"], thickness_mm=used["thickness_mm"]))
+        try:
+            if from_range:
+                largest = float(arguments["range_at_n0_mpa"])
+                q = _carried(weibull_scale(largest, shape, float(arguments["n0"])),
+                             "the Weibull scale q", zero=largest == 0.0)
+            else:
+                q = float(arguments["scale_q_mpa"])
+            effective = float(curve.effective_range(q, scf=used["scf"],
+                                                    thickness_mm=used["thickness_mm"]))
+            if q > 0.0:
+                effective = _carried(effective, "the effective Weibull scale")
+            damage = weibull_damage(curve, scale_q=q, shape_h=shape, n_cycles=cycles,
+                                    scf=used["scf"], thickness_mm=used["thickness_mm"])
+        except (OverflowError, ZeroDivisionError) as error:
+            raise ProviderError("NOT_REPRESENTABLE",
+                                f"the Weibull calculation overflows float64 ({error})") from error
+        if q > 0.0 and cycles > 0.0:
+            _carried(damage, "the damage")
         return {**used, "shape_h": shape, "n_cycles": cycles, "scale_q_mpa": q,
-                "effective_scale_q_mpa": effective, **design_check(damage, float(arguments["dff"]))}
+                "effective_scale_q_mpa": effective, **_verdict(damage, float(arguments["dff"]))}
 
 
 class _Provider:
