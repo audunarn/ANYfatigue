@@ -128,3 +128,22 @@ def test_cycles_to_failure_belongs_to_the_returned_range(cycles):
     again = call("allowable", **detail, stress_range_mpa=made["stress_range_mpa"])
     assert made["cycles_to_failure"] == again["cycles_to_failure"]
     assert made["requested_cycles"] == cycles and not made["unlimited"]
+
+
+@pytest.mark.parametrize("ranges", [[0.0], [0.0, 80.0]])
+def test_an_overflowing_count_is_refused_also_at_zero_range(ranges):
+    with pytest.raises(ValueError) as caught:
+        call("miner", curve="D", environment="air", thickness_mm=25, scf=1, dff=1, ranges_mpa=ranges,
+             counts=[1e300, 1.0][:len(ranges)], exposure_scale=1e300)
+    assert caught.value.code == "NOT_REPRESENTABLE"
+
+
+def test_a_zero_range_stays_zero_with_any_factor():
+    made = call("allowable", curve="D", environment="air", thickness_mm=100, scf=1.7e308, stress_range_mpa=0)
+    assert made["effective_range_mpa"] == 0.0 and made["unlimited"] is True
+
+
+def test_a_range_that_falls_short_of_the_requested_life_says_so():
+    detail = dict(curve="F1", environment="air", thickness_mm=25, scf=1)
+    assert "shorter" in call("allowable", **detail, cycles=10000100)["note"]
+    assert "note" not in call("allowable", **detail, cycles=1e6)

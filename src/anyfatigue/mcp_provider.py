@@ -237,12 +237,15 @@ class _Session:
                                                      thickness_mm=thickness), "the allowable range")
         else:
             applied = float(arguments["stress_range_mpa"])
-        effective = float(curve.effective_range(applied, scf=scf, thickness_mm=thickness))
-        cycles = None  # only a zero range never fails: these curves have no fatigue limit
+        effective, cycles = 0.0, None  # only a zero range never fails: these curves have no fatigue limit
         if applied > 0.0:
-            effective = _carried(effective, "the effective range")
+            effective = _carried(curve.effective_range(applied, scf=scf, thickness_mm=thickness),
+                                 "the effective range")
             # From the returned range: the rounded branches do not meet exactly at the knee.
             cycles = _carried(curve.cycles_to_failure(effective), "cycles to failure")
+            if cycles < requested.get("requested_cycles", 0.0) * (1.0 - 1e-9):
+                requested["note"] = ("the life at this range is shorter than requested, because the rounded curve "
+                                     "constants do not meet exactly at the knee; use a slightly lower range")
         return {**used, **requested, "stress_range_mpa": applied, "effective_range_mpa": effective,
                 "cycles_to_failure": cycles, "unlimited": cycles is None}
 
@@ -256,15 +259,17 @@ class _Session:
                               thickness_mm=used["thickness_mm"], scale=scale)
         for index, (r, c, e, n, d) in enumerate(zip(
                 ranges, counts, result.effective_ranges, result.cycles_to_failure, result.per_cycle)):
+            counted = c > 0 and scale > 0
+            if counted:
+                _carried(scale * float(c), f"count x exposure_scale of bin {index}")
             if r > 0:
                 _carried(e, f"the effective range of bin {index}")
                 _carried(n, f"cycles to failure of bin {index}")
-                if c > 0 and scale > 0:
-                    _carried(scale * float(c), f"count x exposure_scale of bin {index}")
+                if counted:
                     _carried(d, f"the damage of bin {index}")
         check = _verdict(result.total, float(arguments["dff"]))
         rows = [
-            {"range_mpa": float(r), "count": float(c), "effective_range_mpa": float(e),
+            {"range_mpa": float(r), "count": float(c), "effective_range_mpa": float(e) if r > 0 else 0.0,
              "cycles_to_failure": _finite(n), "damage": float(d)}
             for r, c, e, n, d in zip(ranges, counts, result.effective_ranges,
                                      result.cycles_to_failure, result.per_cycle)
