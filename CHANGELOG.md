@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the `fatigue` provider for the `anymcp` host (`anyfatigue.mcp_provider`): S-N curves,
+  allowable cycles, Miner damage and the simplified Weibull method.
 - Add opt-in fixed-plane normal-master/global-shear-range shell fatigue, explicit gamma and
   directional S-N assignments, weld-normal baseline, directional damage reports and saved
   definition/CLI integration. Preserve the scalar default and extraction methods.
