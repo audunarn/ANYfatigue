@@ -73,7 +73,7 @@ def test_owner_refusal_passes_through():
 
 
 def test_conforms_to_the_host():
-    check = pytest.importorskip("anymcp.check")
+    check = pytest.importorskip("anyxmcp.check")
     assert check.check_target("fatigue", "anyfatigue.mcp_provider:provider") == []
 
 
