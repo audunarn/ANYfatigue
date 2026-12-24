@@ -50,7 +50,7 @@ dev = [
 [project.gui-scripts]
 anyfatigue-gui = "anyfatigue.gui:main"
 
-[project.entry-points."anymcp.providers"]
+[project.entry-points."anyxmcp.providers"]
 fatigue = "anyfatigue.mcp_provider:provider"
 
 [project.scripts]

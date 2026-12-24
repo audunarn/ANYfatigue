@@ -144,8 +144,8 @@ costs about 2 s per load case at 576 elements (ANYsolver's cost); pass
 
 ## Use from an LLM (MCP)
 
-The package registers the domain `fatigue` for the `anymcp` host (entry point
-group `anymcp.providers`; no extra dependency here). Operations: `curves` (S-N
+The package registers the domain `fatigue` for the `anyxmcp` host (entry point
+group `anyxmcp.providers`; no extra dependency here). Operations: `curves` (S-N
 parameters per environment), `allowable` (cycles for a stress range, or the
 reverse), `miner` (damage of a stress-range histogram) and `weibull`
 (DNV simplified method, one load condition). Stress ranges are in MPa and

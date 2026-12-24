@@ -1,4 +1,4 @@
-"""ANYfatigue operations for the ``anymcp`` provider contract, version 1.
+"""ANYfatigue operations for the ``anyxmcp`` provider contract, version 1.
 
 Exposes the built-in DNV-RP-C203 (April 2010) S-N curves, allowable cycles,
 Palmgren-Miner damage of a stress-range histogram and the simplified (Weibull)
