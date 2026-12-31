@@ -10,7 +10,8 @@
   times was ignored, one missing time switched off the order check, and an endless record gave zero damage.
 - Changed result: `assess_time_series` takes the exact record length when the first and last case times have
   different number types (for example `float` beside `np.float32`). NumPy rounded both to the shorter type, which
-  could give a wrong length and a false pass. Times of one type are unchanged.
+  could give a wrong length and a false pass. `Decimal` times are subtracted exactly
+  too, no longer rounded to the active decimal precision. Records of one NumPy or Python float type are unchanged.
 - Add the `fatigue` provider for the `anyxmcp` host (`anyfatigue.mcp_provider`): S-N curves,
   allowable cycles, Miner damage and the simplified Weibull method.
 - Add opt-in fixed-plane normal-master/global-shear-range shell fatigue, explicit gamma and

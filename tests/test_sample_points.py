@@ -452,6 +452,10 @@ def test_the_shell_route_takes_the_exact_record_length():
     assert shell_length(start, start + 17, start + 37, np.float32(1700000128.0)) == 65.0  # was 128
     assert shell_length(0.1, 1.0, 2.5, np.float32(4.1)) == float(Fraction(float(np.float32(4.1))) - Fraction(0.1))
     assert shell_length(0.2, 1.0, 2.5, 4.1) == 4.1 - 0.2
+    from decimal import Decimal, localcontext
+    with localcontext() as context:
+        context.prec = 2
+        assert shell_length(*(Decimal(t) for t in ("0.123", "1", "2.5", "4.567"))) == 4.444  # was 4.4
     same = np.array([0.2, 1.0, 2.5, 4.1], dtype=np.float32)
     assert shell_length(*same) == float(same[-1] - same[0])
 
