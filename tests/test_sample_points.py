@@ -141,3 +141,66 @@ def test_a_non_finite_stress_outside_the_block_is_refused_too():
 def test_inconsistent_input_is_refused(points, labels, times):
     with pytest.raises(InputError):
         assess_sample_points(points, labels, settings(), case_times=times)
+
+
+def masked(row, column=slice(None)):
+    a = np.ma.array(VALUES.copy(), mask=np.zeros(VALUES.shape, dtype=bool))
+    a.data[row] = 0.0
+    a[row, column] = np.ma.masked
+    return a
+
+
+@pytest.mark.parametrize("changes", [
+    {"tensors": masked(1)}, {"tensors": VALUES * 1j}, {"tensors": VALUES.astype(str)},
+    {"normal": np.ma.masked_equal([0.0, 0.0, 1.0], 0.0)}, {"weld_direction": np.array([0.0, 1j, 0.0])}])
+def test_missing_or_complex_values_are_refused_not_read_as_zero(changes):
+    with pytest.raises(InputError):
+        assess_sample_points([dataclasses.replace(point(), **changes)], LABELS, settings(), case_times=TIMES)
+
+
+@pytest.mark.parametrize("bad", [np.complex128(1 + 2j), np.complex128(complex(1, float("nan"))), np.ma.masked, "1.0",
+                                 np.array(1 + 0j)])
+def test_a_complex_or_masked_time_is_refused(bad):
+    with pytest.raises(InputError, match="time"):
+        assess_sample_points([point()], LABELS, settings(duration=4.0), case_times=(0.0, bad, 2.5, 4.0))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float16])
+def test_the_record_length_is_taken_from_the_times_as_they_are_given(dtype):
+    # float32 times subtracted as float32, as always: converting first changes the last digits of the damage
+    stress = source()
+    stress.case_times = tuple(dtype(t) for t in (0.2, 1.0, 2.5, 4.1))
+    location = ElementLocation((1,), weld_direction=(0.0, 1.0, 0.0))
+    part, = assess_time_series(stress, [location], settings()).points[0].parts
+    assert part.values["record_duration_s"] == float(dtype(4.1) - dtype(0.2)) != float(dtype(4.1)) - float(dtype(0.2))
+
+
+def test_known_times_out_of_order_are_refused_also_when_one_is_missing():
+    with pytest.raises(InputError, match="increasing"):
+        assess_sample_points([point()], LABELS, settings(duration=4.0), case_times=(0.0, 3.0, 2.0, None))
+
+
+def test_a_missing_weld_direction_is_reported_before_a_missing_rainflow_package(monkeypatch):
+    from anyfatigue import timeseries
+    from anyfatigue.errors import MissingDependencyError
+
+    def missing(*_args, **_kwargs):
+        raise MissingDependencyError("no rainflow package")
+
+    monkeypatch.setattr(timeseries, "rainflow_backend_version", missing)
+    monkeypatch.setattr(timeseries, "count_rainflow_cycles", missing)
+    with pytest.raises(InputError, match="weld"):
+        assess_time_series(source(), [ElementLocation((1,))], settings())
+
+
+@pytest.mark.parametrize("labels,times", [(LABELS, 4.0), ("ABCD", TIMES), (5, TIMES), (LABELS, "0123")])
+def test_labels_and_times_must_be_lists(labels, times):
+    with pytest.raises(InputError):
+        assess_sample_points([point()], labels, settings(), case_times=times)
+
+
+@pytest.mark.parametrize("changes", [{"normal": np.array([0.0, 0.0, 1e200])}, {"normal": np.array([0.0, 0.0, 1e-200])},
+                                     {"weld_direction": np.array([0.0, 1e200, 0.0])}])
+def test_directions_that_cannot_be_made_unit_length_are_refused(changes):
+    with pytest.raises(InputError):
+        assess_sample_points([dataclasses.replace(point(), **changes)], LABELS, settings(), case_times=TIMES)

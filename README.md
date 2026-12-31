@@ -86,7 +86,9 @@ print(result.critical.label, result.critical.damage, result.critical.usage)
 ### Stress histories that are ready
 
 When the hot-spot stresses come from somewhere else than a shell mesh (a solid model, strain gauges),
-give them directly. Each `SamplePoint` holds one stress tensor per load case (MPa, global axes):
+give them directly. Each `SamplePoint` holds one stress tensor per load case: `tensors` has shape
+`(cases, 6)`, in MPa and global axes, order `xx, yy, zz, xy, yz, xz`. It must already be the stress that
+enters the S-N curve, for example the hot-spot stress after extrapolation: `readout` is only a label here.
 
 ```python
 from anyfatigue.extract import SamplePoint

@@ -156,36 +156,52 @@ class TimeSeriesSettings:
         )
 
 
-def _finite_time(value: Any, block: LoadBlock) -> float:
+def _real(value: Any, what: str) -> np.ndarray:
+    """``value`` as finite floats.  Missing (masked), complex and text values are refused, never converted."""
+
+    if np.ma.is_masked(value):
+        raise InputError(f"{what}: a value is missing (masked)")
     try:
-        time = float(value)
+        a = np.asarray(value)
+        if a.dtype.kind not in "fiuO":
+            raise TypeError(f"{a.dtype} values")
+        a = np.array(a, dtype=float)
     except (TypeError, ValueError, OverflowError) as error:
-        raise InputError(f"block {block.name!r}: a case time is not a finite number ({error})") from None
-    if not math.isfinite(time):
-        raise InputError(f"block {block.name!r}: a case time is not a finite number ({time})")
-    return time
+        raise InputError(f"{what} must be finite real numbers ({error})") from None
+    if not np.all(np.isfinite(a)):
+        raise InputError(f"{what} must be finite")
+    return a
+
+
+def _time(value: Any, block: LoadBlock) -> Any:
+    """``value`` itself (its own type decides how times are subtracted) once it is one finite real number."""
+
+    if _real(value, f"block {block.name!r}: a case time").ndim:
+        raise InputError(f"block {block.name!r}: a case time must be one number")
+    return value
 
 
 def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_times: Sequence[Optional[float]]):
     """Rows, times (or ``None``) and record duration of a block; only its own load cases are looked at.
 
-    Every time these cases do have must be finite, also when ``duration_s`` is given or other cases have
-    none.  The duration must come out finite and positive: an endless record would carry no damage.
+    The times these cases do have must be finite and increasing, also when ``duration_s`` is given or other
+    cases have none.  The duration must come out finite and positive: an endless record would carry no damage.
     """
 
     rows = [case_index(c) for c in block.cases]
     if len(set(rows)) != len(rows):
         raise InputError(f"block {block.name!r}: a load case appears twice")
-    times = [None if case_times[r] is None else _finite_time(case_times[r], block) for r in rows]
+    times = [None if case_times[r] is None else _time(case_times[r], block) for r in rows]
     have_times = all(t is not None for t in times)
-    if have_times and any(b <= a for a, b in zip(times, times[1:])):
+    known = [float(t) for t in times if t is not None]
+    if any(b <= a for a, b in zip(known, known[1:])):
         raise InputError(
             f"block {block.name!r}: load cases must be in strictly increasing time order"
         )
     if block.duration_s is not None:
         duration = float(block.duration_s)
     elif have_times:
-        duration = times[-1] - times[0]
+        duration = float(times[-1] - times[0])
     else:
         raise InputError(
             f"block {block.name!r}: give duration_s, or provide case times so the "
@@ -210,7 +226,7 @@ def assess_time_series(
     geometry = {b.name: _block_geometry(b, source.case_index, source.case_times) for b in settings.blocks}
     points = [p for location in locations for p in extract(source, location)]
     return _assess_points(points, settings, geometry, keep_series,
-                          _provenance(source.nodal_origin, source.provenance, source.case_labels))
+                          lambda: _provenance(source.nodal_origin, source.provenance, source.case_labels))
 
 
 def assess_sample_points(
@@ -236,6 +252,9 @@ def assess_sample_points(
     any stress that is not finite (also in cases no block uses), a normal or weld direction that spans no plane.
     """
 
+    for name, value in (("case_labels", case_labels), ("case_times", () if case_times is None else case_times)):
+        if isinstance(value, str) or not hasattr(value, "__iter__"):
+            raise InputError(f"{name} must hold one entry per load case")
     labels = tuple(str(c) for c in case_labels)
     if len(set(labels)) != len(labels):
         raise InputError("the load cases need distinct names")
@@ -254,33 +273,34 @@ def assess_sample_points(
 
     geometry = {b.name: _block_geometry(b, case_index, times) for b in settings.blocks}
     return _assess_points(points, settings, geometry, keep_series,
-                          _provenance(stress_origin, provenance or {}, labels))
+                          lambda: _provenance(stress_origin, provenance or {}, labels))
 
 
 def _checked_point(point: SamplePoint, n_cases: int) -> SamplePoint:
     """The point with float arrays, or a typed refusal."""
 
     def array(value, what, shape):
-        try:
-            a = np.array(value, dtype=float)
-        except (TypeError, ValueError, OverflowError) as error:
-            raise InputError(f"{point.label}: the {what} must be numbers ({error})") from None
+        a = _real(value, f"{point.label}: the {what}")
         if a.shape != shape:
             raise InputError(f"{point.label}: the {what} must have shape {shape}, not {a.shape}")
-        if not np.all(np.isfinite(a)):
-            raise InputError(f"{point.label}: the {what} must be finite")
         return a
 
     weld = None if point.weld_direction is None else array(point.weld_direction, "weld direction", (3,))
     checked = replace(point, xyz=array(point.xyz, "position", (3,)), normal=array(point.normal, "normal", (3,)),
                       weld_direction=weld, tensors=array(point.tensors, "stress history", (n_cases, 6)))
-    plane_basis(checked.normal, weld)  # refuses a zero normal and a weld direction along the normal
+    # refuses a zero normal and a weld direction along the normal; the rest is overflow
+    with np.errstate(over="ignore", invalid="ignore"):
+        axes = [v for v in plane_basis(checked.normal, weld) if v is not None]
+    if not all(abs(float(v @ v) - 1.0) <= 1.0e-9 for v in axes):
+        raise InputError(f"{point.label}: the normal and weld direction must give unit directions")
     return checked
 
 
-def _assess_points(points, settings: TimeSeriesSettings, geometry, keep_series, provenance: dict) -> AssessmentResult:
+def _assess_points(points, settings: TimeSeriesSettings, geometry, keep_series,
+                   describe: Callable[[], dict]) -> AssessmentResult:
     results = [_assess_point(p, settings, geometry, keep_series) for p in points]
     warnings = list(edition_warnings(settings.curve))
+    provenance = describe()
     if settings.multidirectional is not None:
         warnings.extend(METHOD_WARNINGS)
         for plane in settings.multidirectional.planes:
