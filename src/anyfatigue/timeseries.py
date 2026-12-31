@@ -31,7 +31,8 @@ import math
 from collections.abc import Set
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from numbers import Real
+from fractions import Fraction
+from numbers import Rational, Real
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -160,11 +161,27 @@ class TimeSeriesSettings:
 
 
 def _has_masked(value: Any) -> bool:
-    return bool(np.ma.is_masked(value)) or isinstance(value, (list, tuple)) and any(map(_has_masked, value))
+    """A masked entry anywhere in arrays and containers; ``np.asarray`` would drop the mask of an inner array."""
+
+    if isinstance(value, np.ndarray) and value.dtype != object:
+        return bool(np.ma.is_masked(value))
+    if np.ma.is_masked(value):
+        return True
+    if isinstance(value, (str, bytes)) or getattr(value, "ndim", 1) == 0:
+        return False
+    try:
+        return any(_has_masked(v) for v in value)
+    except TypeError:
+        return False
+
+
+def _is_real_number(value: Any) -> bool:
+    kind = np.asarray(value).dtype.kind  # NumPy registers time differences as whole numbers, so ask for the kind
+    return kind in "fiu" or kind == "O" and isinstance(value, (Real, Decimal))
 
 
 def _real(value: Any, what: str) -> np.ndarray:
-    """``value`` as finite floats.  Missing (masked), complex and text values are refused, never converted."""
+    """``value`` as finite floats.  Missing (masked), complex, text and time values are refused, never converted."""
 
     if _has_masked(value):
         raise InputError(f"{what}: a value is missing (masked)")
@@ -173,7 +190,7 @@ def _real(value: Any, what: str) -> np.ndarray:
         if a.dtype.kind not in "fiuO":
             raise TypeError(f"{a.dtype} values")
         if a.dtype.kind == "O":
-            wrong = [type(v).__name__ for v in a.flat if not isinstance(v, (Real, Decimal))]
+            wrong = [type(v).__name__ for v in a.flat if not _is_real_number(v)]
             if wrong:
                 raise TypeError(f"{wrong[0]} values")
         a = np.array(a, dtype=float)
@@ -185,11 +202,27 @@ def _real(value: Any, what: str) -> np.ndarray:
 
 
 def _time(value: Any, block: LoadBlock) -> Any:
-    """``value`` itself (its own type decides how times are subtracted) once it is one finite real number."""
+    """``value`` itself once it is one finite real number, taken out of a zero-dimensional array."""
 
     if _real(value, f"block {block.name!r}: a case time").ndim:
         raise InputError(f"block {block.name!r}: a case time must be one number")
-    return value
+    return value[()] if isinstance(value, np.ndarray) else value
+
+
+def _span(first: Any, last: Any) -> float:
+    """``last - first``: in their own type for two NumPy floats of one type, else exact and rounded once."""
+
+    if isinstance(first, np.floating) and type(first) is type(last):
+        return float(last - first)
+
+    def exact(value):
+        value = value.item() if isinstance(value, np.generic) else value
+        return Fraction(value if isinstance(value, (Decimal, Rational)) else float(value))
+
+    try:
+        return float(exact(last) - exact(first))
+    except OverflowError:
+        return math.inf
 
 
 def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_times: Sequence[Optional[float]]):
@@ -212,9 +245,7 @@ def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_tim
     if block.duration_s is not None:
         duration = float(block.duration_s)
     elif have_times:
-        # times of one type are subtracted in that type; NumPy would round a float beside a float32 to float32
-        first, last = times[0], times[-1]
-        duration = float(last - first) if type(first) is type(last) else float(last) - float(first)
+        duration = _span(times[0], times[-1])
     else:
         raise InputError(
             f"block {block.name!r}: give duration_s, or provide case times so the "

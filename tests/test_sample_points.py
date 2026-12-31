@@ -241,3 +241,39 @@ def test_times_of_mixed_precision_are_subtracted_in_full_precision():
 def test_times_in_no_certain_order_or_shape_are_refused(times):
     with pytest.raises(InputError):
         assess_sample_points([point()], LABELS, settings(duration=4.0), case_times=times)
+
+
+# -- review round 3 -----------------------------------------------------------------------------
+def test_masks_in_any_container_are_refused():
+    from collections import UserList, deque
+    objects_ = np.empty(4, dtype=object)
+    objects_[:] = list(masked(1, 0))
+    for tensors in (deque(masked(1, 0)), UserList(masked(1, 0)), objects_):
+        with pytest.raises(InputError, match="masked"):
+            assess_sample_points([dataclasses.replace(point(), tensors=tensors)], LABELS, settings(), case_times=TIMES)
+    ordinary = dataclasses.replace(point(), tensors=deque(VALUES))
+    assert assess_sample_points([ordinary], LABELS, settings(), case_times=TIMES).points[0].damage > 0
+
+
+def record(*times):
+    result = assess_sample_points([point()], LABELS, settings(), case_times=times)
+    return result.points[0].parts[0].values["record_duration_s"]
+
+
+def test_the_record_length_is_exact_for_times_of_any_type():
+    from decimal import Decimal
+    from fractions import Fraction
+    late = 1700000000.000001
+    first = Decimal("1700000000.000000110")
+    assert record(first, 1700000000.0000002, 1700000000.0000005, late) == float(Fraction(late) - Fraction(first))
+    assert record(np.array(Decimal("0.2"), dtype=object), np.array(1.0), 2, np.array(4.1)) == \
+        float(Fraction(4.1) - Fraction("0.2"))
+    assert record(*np.array([-60, 0, 50, 90], dtype=np.int8)) == 150.0
+    assert record(0, 1, 10**15, 10**15 + 1) == 1e15 + 1
+
+
+@pytest.mark.parametrize("wrap", [lambda t: np.timedelta64(t, "ns"), lambda t: np.datetime64(t, "ns"),
+                                  lambda t: np.array(np.timedelta64(t, "ns"), dtype=object), lambda t: bool(t)])
+def test_times_that_are_not_plain_numbers_are_refused(wrap):
+    with pytest.raises(InputError, match="time"):
+        assess_sample_points([point()], LABELS, settings(duration=3.0), case_times=tuple(map(wrap, (0, 1, 2, 3))))

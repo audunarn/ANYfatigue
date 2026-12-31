@@ -8,7 +8,7 @@
 - A load block is refused when a case time is not a finite real number, when the times it does have are
   out of order (also when another case has none), or when its record is endless. Before, a NaN between good
   times was ignored, one missing time switched off the order check, and an endless record gave zero damage.
-- Case times of mixed types (for example `float` beside `np.float32`) are subtracted in full precision. NumPy
+- Case times of mixed types (for example `float` beside `np.float32`) are subtracted exactly. NumPy
   rounded both to single precision, which could give a wrong record length. Times of one type are unchanged.
 - Add the `fatigue` provider for the `anyxmcp` host (`anyfatigue.mcp_provider`): S-N curves,
   allowable cycles, Miner damage and the simplified Weibull method.
