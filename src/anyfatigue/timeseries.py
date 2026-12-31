@@ -158,7 +158,7 @@ class TimeSeriesSettings:
         )
 
 
-_ARRAYS = (np.ndarray, np.memmap, np.ma.MaskedArray)  # exactly these: another subclass may carry units
+_ARRAYS = (np.ndarray, np.memmap)  # exactly these: another array type may carry units or missing values
 
 
 def _refuse_other_than_numbers(value: Any, what: str) -> None:
@@ -168,20 +168,17 @@ def _refuse_other_than_numbers(value: Any, what: str) -> None:
     pint) knows about missing values or units.  So each value must be known to be a plain number.
     """
 
+    if isinstance(value, np.ma.MaskedArray):
+        raise InputError(f"{what}: masked arrays may have missing (masked) values or units; give plain arrays")
     if type(value) in _ARRAYS and value.dtype != object:
-        if np.ma.is_masked(value):
-            raise InputError(f"{what}: a value is missing (masked)")
         if value.dtype.kind not in "fiu":
             raise InputError(f"{what} must be finite real numbers, not {value.dtype} values")
-    elif type(value) in _ARRAYS or isinstance(value, (list, tuple)):
-        if np.ma.is_masked(value):
-            raise InputError(f"{what}: a value is missing (masked)")
-        for v in value.flat if isinstance(value, np.ndarray) else value:
+    elif type(value) in (*_ARRAYS, list, tuple):
+        for v in value.flat if type(value) in _ARRAYS else value:
             _refuse_other_than_numbers(v, what)
-    elif isinstance(value, bool) or not (isinstance(value, (int, float, Decimal, Fraction))
-                                         or isinstance(value, np.generic) and value.dtype.kind in "fiu"):
-        raise InputError(f"{what} must be NumPy arrays or lists of finite real numbers, not {type(value).__name__}"
-                         + (" (missing, masked)" if np.ma.is_masked(value) else ""))
+    elif type(value) not in (int, float, Decimal, Fraction) and not (
+            isinstance(value, np.generic) and value.dtype.kind in "fiu"):
+        raise InputError(f"{what} must be NumPy arrays or lists of finite real numbers, not {type(value).__name__}")
 
 
 def _real(value: Any, what: str) -> np.ndarray:
@@ -306,12 +303,13 @@ def assess_sample_points(
     """
 
     for name, value in (("case_labels", case_labels), ("case_times", () if case_times is None else case_times)):
-        if not isinstance(value, (list, tuple)) and (type(value) not in _ARRAYS or value.ndim != 1):
+        if type(value) not in (list, tuple) and (type(value) not in _ARRAYS or value.ndim != 1):
             raise InputError(f"{name} must be a list, tuple or NumPy array with one entry per load case, not "
                              f"{type(value).__name__}")
-        if np.ma.is_masked(value):
-            raise InputError(f"{name}: an entry is missing (masked)")
     labels = tuple(str(c) for c in case_labels)
+    for time in case_times if case_times is not None else ():
+        if time is not None:  # also the times no block uses
+            _real(time, "case_times: a case time")
     if len(set(labels)) != len(labels):
         raise InputError("the load cases need distinct names")
     times = (None,) * len(labels) if case_times is None else tuple(case_times)
@@ -345,7 +343,7 @@ def _checked_point(point: SamplePoint, n_cases: int) -> SamplePoint:
     checked = replace(point, xyz=array(point.xyz, "position", (3,)), normal=array(point.normal, "normal", (3,)),
                       weld_direction=weld, tensors=array(point.tensors, "stress history", (n_cases, 6)))
     # refuses a zero normal and a weld direction along the normal; the rest is overflow
-    with np.errstate(over="ignore", invalid="ignore"):
+    with np.errstate(all="ignore"):
         axes = [v for v in plane_basis(checked.normal, weld) if v is not None]
     if not all(abs(float(v @ v) - 1.0) <= 1.0e-9 for v in axes):
         raise InputError(f"{point.label}: the normal and weld direction must give unit directions")

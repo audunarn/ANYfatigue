@@ -376,3 +376,35 @@ def test_a_time_wrapped_twice_is_still_one_number():
     wrapped = np.empty((), dtype=object)
     wrapped[()] = np.array(1.0)
     assert record(0.0, wrapped, 2.5, 4.0) == 4.0
+
+
+# -- review round 7 -----------------------------------------------------------------------------
+def test_wrappers_and_number_types_that_can_carry_units_are_refused():
+    class GPa(float):
+        unit = "GPa"
+
+    class Histories(list):
+        unit = "GPa"
+
+    small = VALUES / 1000
+    for tensors in (np.ma.masked_invalid(small.view(Gigapascal)), np.ma.array(small), Histories(small.tolist()),
+                    [[GPa(v) for v in row] for row in small]):
+        with pytest.raises(InputError):
+            assess_sample_points([dataclasses.replace(point(), tensors=tensors)], LABELS, settings(), case_times=TIMES)
+    with pytest.raises(InputError):
+        assess_sample_points([point()], LABELS, settings(), case_times=np.ma.array(np.array(TIMES).view(Gigapascal)))
+
+
+def test_a_foreign_time_and_an_unusable_time_no_block_uses_are_refused():
+    class Foreign:
+        _mask = None
+
+    for bad in (Foreign(), "later", float("nan")):
+        with pytest.raises(InputError, match="time"):
+            assess_sample_points([point()], LABELS, settings(cases=("A", "C")), case_times=(0.0, bad, 2.5, 4.0))
+
+
+def test_a_vanishing_direction_is_refused_also_when_numpy_raises():
+    with np.errstate(all="raise"), pytest.raises(InputError):
+        assess_sample_points([dataclasses.replace(point(), normal=np.array([0.0, 0.0, 1e-170]))], LABELS, settings(),
+                             case_times=TIMES)
