@@ -345,3 +345,34 @@ def test_numbers_of_other_libraries_are_refused_not_read():
     for times in ((0.0, 1.0, LazyNumber(), 4.0), (0.0, LazyNumber(), None, 4.0)):
         with pytest.raises(InputError, match="LazyNumber"):
             assess_sample_points([point()], LABELS, settings(duration=4.0), case_times=times)
+
+
+# -- review round 6 -----------------------------------------------------------------------------
+class Gigapascal(np.ndarray):
+    unit = "GPa"
+
+
+def test_only_plain_containers_of_times_are_read():
+    from array import array
+    from collections import deque
+    hidden = np.ma.array(TIMES, mask=[0, 0, 0, 1])
+    for times in (memoryview(hidden), hidden, deque(TIMES), array("d", TIMES), iter(TIMES)):
+        with pytest.raises(InputError, match="case_times"):
+            assess_sample_points([point()], LABELS, settings(), case_times=times)
+    assert assess_sample_points([point()], np.array(LABELS), settings(), case_times=np.array(TIMES)).points[0].damage > 0
+
+
+def test_values_with_units_signalling_nans_and_endless_nesting_are_refused():
+    signalling = VALUES.astype(np.float32)
+    signalling[1, 0] = np.array([0x7F800001], dtype=np.uint32).view(np.float32)[0]
+    nested = []
+    nested.append(nested)
+    for tensors in ((VALUES / 1000).view(Gigapascal), signalling, nested):
+        with np.errstate(invalid="raise"), pytest.raises(InputError):
+            assess_sample_points([dataclasses.replace(point(), tensors=tensors)], LABELS, settings(), case_times=TIMES)
+
+
+def test_a_time_wrapped_twice_is_still_one_number():
+    wrapped = np.empty((), dtype=object)
+    wrapped[()] = np.array(1.0)
+    assert record(0.0, wrapped, 2.5, 4.0) == 4.0

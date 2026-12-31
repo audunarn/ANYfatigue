@@ -28,7 +28,6 @@ read-out is the same code.
 from __future__ import annotations
 
 import math
-from collections.abc import Set
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
@@ -159,6 +158,9 @@ class TimeSeriesSettings:
         )
 
 
+_ARRAYS = (np.ndarray, np.memmap, np.ma.MaskedArray)  # exactly these: another subclass may carry units
+
+
 def _refuse_other_than_numbers(value: Any, what: str) -> None:
     """Only NumPy arrays, lists and tuples of real numbers without missing entries are read.
 
@@ -166,12 +168,12 @@ def _refuse_other_than_numbers(value: Any, what: str) -> None:
     pint) knows about missing values or units.  So each value must be known to be a plain number.
     """
 
-    if isinstance(value, np.ndarray) and value.dtype != object:
+    if type(value) in _ARRAYS and value.dtype != object:
         if np.ma.is_masked(value):
             raise InputError(f"{what}: a value is missing (masked)")
         if value.dtype.kind not in "fiu":
             raise InputError(f"{what} must be finite real numbers, not {value.dtype} values")
-    elif isinstance(value, (np.ndarray, list, tuple)):
+    elif type(value) in _ARRAYS or isinstance(value, (list, tuple)):
         if np.ma.is_masked(value):
             raise InputError(f"{what}: a value is missing (masked)")
         for v in value.flat if isinstance(value, np.ndarray) else value:
@@ -185,9 +187,13 @@ def _refuse_other_than_numbers(value: Any, what: str) -> None:
 def _real(value: Any, what: str) -> np.ndarray:
     """``value`` as an array of finite floats."""
 
-    _refuse_other_than_numbers(value, what)
     try:
-        a = np.array(value, dtype=float)
+        _refuse_other_than_numbers(value, what)
+    except RecursionError:
+        raise InputError(f"{what} are nested too deeply") from None
+    try:
+        with np.errstate(invalid="ignore", over="ignore"):
+            a = np.array(value, dtype=float)
     except (TypeError, ValueError, OverflowError) as error:
         raise InputError(f"{what} must be finite real numbers ({error})") from None
     if not np.all(np.isfinite(a)):
@@ -200,7 +206,9 @@ def _time(value: Any, block: LoadBlock) -> Any:
 
     if _real(value, f"block {block.name!r}: a case time").ndim:
         raise InputError(f"block {block.name!r}: a case time must be one number")
-    return value[()] if isinstance(value, np.ndarray) else value
+    while isinstance(value, np.ndarray):
+        value = value[()]
+    return value
 
 
 def _exact(value: Any) -> Fraction:
@@ -298,10 +306,11 @@ def assess_sample_points(
     """
 
     for name, value in (("case_labels", case_labels), ("case_times", () if case_times is None else case_times)):
-        # a mapping or set has no certain order: a dict of times would be read as its keys
-        if (isinstance(value, (str, bytes, Mapping, Set)) or not hasattr(value, "__iter__")
-                or getattr(value, "ndim", 1) != 1):
-            raise InputError(f"{name} must be a list with one entry per load case")
+        if not isinstance(value, (list, tuple)) and (type(value) not in _ARRAYS or value.ndim != 1):
+            raise InputError(f"{name} must be a list, tuple or NumPy array with one entry per load case, not "
+                             f"{type(value).__name__}")
+        if np.ma.is_masked(value):
+            raise InputError(f"{name}: an entry is missing (masked)")
     labels = tuple(str(c) for c in case_labels)
     if len(set(labels)) != len(labels):
         raise InputError("the load cases need distinct names")
