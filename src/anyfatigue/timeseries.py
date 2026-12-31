@@ -18,13 +18,18 @@ otherwise the span of the case times, last minus first.
 The record is treated as non-repeating: its first and last samples start and
 close half cycles.  For a record that genuinely repeats, close it (append the
 first sample) so that its half cycles pair up.
+
+:func:`assess_time_series` reads the stress histories from a stress source (a
+shell mesh); :func:`assess_sample_points` takes histories that are ready, for
+example hot-spot stresses read from a solid model.  Everything after the
+read-out is the same code.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import Optional, Sequence, Tuple
+from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -32,7 +37,7 @@ from . import __version__
 from .damage import SECONDS_PER_YEAR, miner_damage, non_welded_mean_stress_factor
 from .errors import InputError
 from .extract import SamplePoint, extract
-from .measures import StressMeasure
+from .measures import StressMeasure, plane_basis
 from .model import StressSource
 from .multidirectional import (
     METHOD_ID, METHOD_SOURCE, METHOD_WARNINGS, MultidirectionalSettings,
@@ -42,7 +47,7 @@ from .rainflow import CycleTable, count_rainflow_cycles, rainflow_backend_versio
 from .results import AssessmentResult, PartResult, PointResult
 from .sn_curves import STANDARD_EDITION, SNCurve, edition_warnings
 
-__all__ = ["LoadBlock", "TimeSeriesSettings", "assess_time_series"]
+__all__ = ["LoadBlock", "TimeSeriesSettings", "assess_sample_points", "assess_time_series"]
 
 MEAN_STRESS = ("none", "non_welded")
 
@@ -151,27 +156,43 @@ class TimeSeriesSettings:
         )
 
 
-def _block_geometry(source: StressSource, block: LoadBlock):
-    rows = [source.case_index(c) for c in block.cases]
+def _finite_time(value: Any, block: LoadBlock) -> float:
+    try:
+        time = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise InputError(f"block {block.name!r}: a case time is not a finite number ({error})") from None
+    if not math.isfinite(time):
+        raise InputError(f"block {block.name!r}: a case time is not a finite number ({time})")
+    return time
+
+
+def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_times: Sequence[Optional[float]]):
+    """Rows, times (or ``None``) and record duration of a block; only its own load cases are looked at.
+
+    Every time these cases do have must be finite, also when ``duration_s`` is given or other cases have
+    none.  The duration must come out finite and positive: an endless record would carry no damage.
+    """
+
+    rows = [case_index(c) for c in block.cases]
     if len(set(rows)) != len(rows):
         raise InputError(f"block {block.name!r}: a load case appears twice")
-    times = [source.case_times[r] for r in rows]
+    times = [None if case_times[r] is None else _finite_time(case_times[r], block) for r in rows]
     have_times = all(t is not None for t in times)
-    if have_times:
-        t = np.asarray(times, dtype=float)
-        if np.any(np.diff(t) <= 0.0):
-            raise InputError(
-                f"block {block.name!r}: load cases must be in strictly increasing time order"
-            )
+    if have_times and any(b <= a for a, b in zip(times, times[1:])):
+        raise InputError(
+            f"block {block.name!r}: load cases must be in strictly increasing time order"
+        )
     if block.duration_s is not None:
         duration = float(block.duration_s)
     elif have_times:
-        duration = float(times[-1] - times[0])
+        duration = times[-1] - times[0]
     else:
         raise InputError(
             f"block {block.name!r}: give duration_s, or provide case times so the "
             "duration of the record is known"
         )
+    if not (math.isfinite(duration) and duration > 0.0):
+        raise InputError(f"block {block.name!r}: the duration of the record must be finite and positive")
     return rows, (np.asarray(times, dtype=float) if have_times else None), duration
 
 
@@ -186,11 +207,80 @@ def assess_time_series(
 
     if not locations:
         raise InputError("at least one stress location is required")
-    geometry = {b.name: _block_geometry(source, b) for b in settings.blocks}
+    geometry = {b.name: _block_geometry(b, source.case_index, source.case_times) for b in settings.blocks}
     points = [p for location in locations for p in extract(source, location)]
+    return _assess_points(points, settings, geometry, keep_series,
+                          _provenance(source.nodal_origin, source.provenance, source.case_labels))
+
+
+def assess_sample_points(
+    points: Sequence[SamplePoint],
+    case_labels: Sequence[str],
+    settings: TimeSeriesSettings,
+    *,
+    case_times: Optional[Sequence[Optional[float]]] = None,
+    stress_origin: str = "ready stress histories",
+    provenance: Optional[Mapping[str, object]] = None,
+    keep_series: bool = True,
+) -> AssessmentResult:
+    """Rainflow fatigue damage at points whose stress histories are ready.
+
+    For stresses that do not come from a shell :class:`StressSource`, such as hot-spot stresses read from a
+    solid model.  Each point's ``tensors`` holds one row per name in ``case_labels`` (MPa, global axes, order
+    ``xx, yy, zz, xy, yz, xz``) and must already be the stress that enters the S-N curve: no read-out or
+    extrapolation is done here.  ``case_times`` gives one time in seconds or ``None`` per name; without it every
+    block needs ``duration_s``.  Damage, checks, warnings and result are those of :func:`assess_time_series`.
+    ``stress_origin`` and ``provenance`` say in the result where the stresses came from.
+
+    Refused with a typed error: no points, names that are not distinct, a point with another number of rows,
+    any stress that is not finite (also in cases no block uses), a normal or weld direction that spans no plane.
+    """
+
+    labels = tuple(str(c) for c in case_labels)
+    if len(set(labels)) != len(labels):
+        raise InputError("the load cases need distinct names")
+    times = (None,) * len(labels) if case_times is None else tuple(case_times)
+    if len(times) != len(labels):
+        raise InputError(f"{len(times)} case times for {len(labels)} load cases")
+    points = tuple(_checked_point(p, len(labels)) for p in points)
+    if not points:
+        raise InputError("at least one sample point is required")
+    rows = {name: k for k, name in enumerate(labels)}
+
+    def case_index(label: str) -> int:
+        if label not in rows:
+            raise InputError(f"no load case {label!r}; available: {', '.join(labels)}")
+        return rows[label]
+
+    geometry = {b.name: _block_geometry(b, case_index, times) for b in settings.blocks}
+    return _assess_points(points, settings, geometry, keep_series,
+                          _provenance(stress_origin, provenance or {}, labels))
+
+
+def _checked_point(point: SamplePoint, n_cases: int) -> SamplePoint:
+    """The point with float arrays, or a typed refusal."""
+
+    def array(value, what, shape):
+        try:
+            a = np.array(value, dtype=float)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise InputError(f"{point.label}: the {what} must be numbers ({error})") from None
+        if a.shape != shape:
+            raise InputError(f"{point.label}: the {what} must have shape {shape}, not {a.shape}")
+        if not np.all(np.isfinite(a)):
+            raise InputError(f"{point.label}: the {what} must be finite")
+        return a
+
+    weld = None if point.weld_direction is None else array(point.weld_direction, "weld direction", (3,))
+    checked = replace(point, xyz=array(point.xyz, "position", (3,)), normal=array(point.normal, "normal", (3,)),
+                      weld_direction=weld, tensors=array(point.tensors, "stress history", (n_cases, 6)))
+    plane_basis(checked.normal, weld)  # refuses a zero normal and a weld direction along the normal
+    return checked
+
+
+def _assess_points(points, settings: TimeSeriesSettings, geometry, keep_series, provenance: dict) -> AssessmentResult:
     results = [_assess_point(p, settings, geometry, keep_series) for p in points]
     warnings = list(edition_warnings(settings.curve))
-    provenance = _provenance(source)
     if settings.multidirectional is not None:
         warnings.extend(METHOD_WARNINGS)
         for plane in settings.multidirectional.planes:
@@ -271,14 +361,14 @@ def _assess_point(point: SamplePoint, settings: TimeSeriesSettings, geometry, ke
     )
 
 
-def _provenance(source: StressSource) -> dict:
+def _provenance(stress_origin: str, source_provenance, case_labels) -> dict:
     return {
         "anyfatigue_version": __version__,
         "standard": STANDARD_EDITION,
         "method": "rainflow counting (ASTM E1049-85 5.4.4 via ANYtimeseries) and Palmgren-Miner",
         "rainflow_backend": f"anytimes {rainflow_backend_version()}",
         "stress_unit": "MPa",
-        "nodal_stress": source.nodal_origin,
-        "source": dict(source.provenance),
-        "cases": list(source.case_labels),
+        "nodal_stress": stress_origin,
+        "source": dict(source_provenance),
+        "cases": list(case_labels),
     }

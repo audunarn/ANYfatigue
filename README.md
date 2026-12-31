@@ -83,6 +83,21 @@ result = AnalysisDefinition("time_series", settings, (weld,)).run(source)
 print(result.critical.label, result.critical.damage, result.critical.usage)
 ```
 
+### Stress histories that are ready
+
+When the hot-spot stresses come from somewhere else than a shell mesh (a solid model, strain gauges),
+give them directly. Each `SamplePoint` holds one stress tensor per load case (MPa, global axes):
+
+```python
+from anyfatigue.extract import SamplePoint
+from anyfatigue.timeseries import assess_sample_points
+
+toe = SamplePoint(label="toe", kind="point", surface="top", xyz=xyz, normal=normal,
+                  weld_direction=weld, tensors=tensors, readout="hotspot_a")
+result = assess_sample_points([toe], case_labels, settings, case_times=times,
+                              stress_origin="solid submodel, method A")
+```
+
 ### Rotating stress directions at shell hot spots
 
 Time-series assessments now accept an explicit `MultidirectionalSettings` option.

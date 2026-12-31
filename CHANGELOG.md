@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `assess_sample_points` (`anyfatigue.timeseries`): rainflow damage from stress histories that are
+  ready, for example hot-spot stresses read from a solid model. Same steps and result as
+  `assess_time_series`.
+- A load block with a case time that is not finite, or with an endless record, is refused. Before, a
+  NaN between good times was ignored and an endless record gave zero damage. Other results are unchanged.
 - Add the `fatigue` provider for the `anyxmcp` host (`anyfatigue.mcp_provider`): S-N curves,
   allowable cycles, Miner damage and the simplified Weibull method.
 - Add opt-in fixed-plane normal-master/global-shear-range shell fatigue, explicit gamma and
