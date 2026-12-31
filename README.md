@@ -89,6 +89,8 @@ When the hot-spot stresses come from somewhere else than a shell mesh (a solid m
 give them directly. Each `SamplePoint` holds one stress tensor per load case: `tensors` has shape
 `(cases, 6)`, in MPa and global axes, order `xx, yy, zz, xy, yz, xz`. It must already be the stress that
 enters the S-N curve, for example the hot-spot stress after extrapolation: `readout` is only a label here.
+Only NumPy arrays and lists of plain numbers are read. Missing (masked), complex and other kinds of
+values are refused; convert arrays of other libraries first.
 
 ```python
 from anyfatigue.extract import SamplePoint

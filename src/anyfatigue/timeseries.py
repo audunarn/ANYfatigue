@@ -32,7 +32,6 @@ from collections.abc import Set
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
-from numbers import Rational, Real
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -160,44 +159,35 @@ class TimeSeriesSettings:
         )
 
 
-def _has_masked(value: Any) -> bool:
-    """A masked entry anywhere in NumPy arrays and sequences; ``np.asarray`` would drop the mask of an inner array.
+def _refuse_other_than_numbers(value: Any, what: str) -> None:
+    """Only NumPy arrays, lists and tuples of real numbers without missing entries are read.
 
-    Any other container (a lazy or labelled array) is refused: it may give NumPy plain values for missing ones.
+    NumPy drops the masks inside a list, imaginary parts, time units, and what another array type (dask, xarray,
+    pint) knows about missing values or units.  So each value must be known to be a plain number.
     """
 
     if isinstance(value, np.ndarray) and value.dtype != object:
-        return bool(np.ma.is_masked(value))
-    if np.ma.is_masked(value):
-        return True
-    if isinstance(value, (str, bytes, memoryview)) or getattr(value, "ndim", 1) == 0:
-        return False
-    if isinstance(value, (np.ndarray, Sequence)):
-        return any(_has_masked(v) for v in value)
-    if hasattr(value, "__iter__") or hasattr(value, "__array__"):
-        raise InputError(f"give a NumPy array or a sequence of numbers, not {type(value).__name__}")
-    return False
-
-
-def _is_real_number(value: Any) -> bool:
-    kind = np.asarray(value).dtype.kind  # NumPy registers time differences as whole numbers, so ask for the kind
-    return kind in "fiu" or kind == "O" and isinstance(value, (Real, Decimal))
+        if np.ma.is_masked(value):
+            raise InputError(f"{what}: a value is missing (masked)")
+        if value.dtype.kind not in "fiu":
+            raise InputError(f"{what} must be finite real numbers, not {value.dtype} values")
+    elif isinstance(value, (np.ndarray, list, tuple)):
+        if np.ma.is_masked(value):
+            raise InputError(f"{what}: a value is missing (masked)")
+        for v in value.flat if isinstance(value, np.ndarray) else value:
+            _refuse_other_than_numbers(v, what)
+    elif isinstance(value, bool) or not (isinstance(value, (int, float, Decimal, Fraction))
+                                         or isinstance(value, np.generic) and value.dtype.kind in "fiu"):
+        raise InputError(f"{what} must be NumPy arrays or lists of finite real numbers, not {type(value).__name__}"
+                         + (" (missing, masked)" if np.ma.is_masked(value) else ""))
 
 
 def _real(value: Any, what: str) -> np.ndarray:
-    """``value`` as finite floats.  Missing (masked), complex, text and time values are refused, never converted."""
+    """``value`` as an array of finite floats."""
 
-    if _has_masked(value):
-        raise InputError(f"{what}: a value is missing (masked)")
+    _refuse_other_than_numbers(value, what)
     try:
-        a = np.asarray(value)
-        if a.dtype.kind not in "fiuO":
-            raise TypeError(f"{a.dtype} values")
-        if a.dtype.kind == "O":
-            wrong = [type(v).__name__ for v in a.flat if not _is_real_number(v)]
-            if wrong:
-                raise TypeError(f"{wrong[0]} values")
-        a = np.array(a, dtype=float)
+        a = np.array(value, dtype=float)
     except (TypeError, ValueError, OverflowError) as error:
         raise InputError(f"{what} must be finite real numbers ({error})") from None
     if not np.all(np.isfinite(a)):
@@ -215,7 +205,7 @@ def _time(value: Any, block: LoadBlock) -> Any:
 
 def _exact(value: Any) -> Fraction:
     value = value.item() if isinstance(value, np.integer) else value
-    return Fraction(*value.as_integer_ratio()) if hasattr(value, "as_integer_ratio") else Fraction(value)
+    return Fraction(*value.as_integer_ratio())
 
 
 def _span(first: Any, last: Any) -> float:
@@ -249,6 +239,10 @@ def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_tim
         raise InputError(
             f"block {block.name!r}: load cases must be in strictly increasing time order"
         )
+    floats = [float(t) for t in times if t is not None]  # as they are kept in the result
+    if any(b <= a for a, b in zip(floats, floats[1:])):
+        raise InputError(f"block {block.name!r}: the case times are too close together for their size; give them "
+                         "relative to the start of the record")
     if block.duration_s is not None:
         duration = float(block.duration_s)
     elif have_times:

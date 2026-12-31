@@ -248,11 +248,9 @@ def test_masks_in_any_container_are_refused():
     from collections import UserList, deque
     objects_ = np.empty(4, dtype=object)
     objects_[:] = list(masked(1, 0))
-    for tensors in (deque(masked(1, 0)), UserList(masked(1, 0)), objects_):
-        with pytest.raises(InputError, match="masked"):
+    for tensors in (deque(masked(1, 0)), UserList(masked(1, 0)), objects_, memoryview(masked(1, 0))):
+        with pytest.raises(InputError, match="masked|memoryview|deque|UserList"):
             assess_sample_points([dataclasses.replace(point(), tensors=tensors)], LABELS, settings(), case_times=TIMES)
-    ordinary = dataclasses.replace(point(), tensors=deque(VALUES))
-    assert assess_sample_points([ordinary], LABELS, settings(), case_times=TIMES).points[0].damage > 0
 
 
 def record(*times):
@@ -292,21 +290,26 @@ class Lazy:
         return iter(VALUES)
 
 
-def test_only_numpy_arrays_and_sequences_are_taken_as_stress_histories():
+def test_only_numpy_arrays_and_lists_are_taken_as_stress_histories():
     with pytest.raises(InputError, match="Lazy"):
         assess_sample_points([dataclasses.replace(point(), tensors=Lazy())], LABELS, settings(), case_times=TIMES)
-    for plain in (VALUES.tolist(), memoryview(VALUES), tuple(map(tuple, VALUES))):
+    for plain in (VALUES.tolist(), list(VALUES), tuple(map(tuple, VALUES))):
         got = assess_sample_points([dataclasses.replace(point(), tensors=plain)], LABELS, settings(), case_times=TIMES)
         assert got.points[0].damage == assess_sample_points([point()], LABELS, settings(),
                                                             case_times=TIMES).points[0].damage
 
 
-def test_times_closer_than_a_float_can_tell_apart_are_ordered_and_subtracted_exactly():
+def test_times_closer_than_the_kept_history_can_tell_apart_are_refused_with_the_remedy():
     from decimal import Decimal
-    times = [Decimal("1700000000.00000011") + k * Decimal("1e-8") for k in range(4)]
-    assert record(*times) == 3e-8
-    with pytest.raises(InputError, match="increasing"):
-        record(times[0], times[2], times[1], times[3])
+    start, step = Decimal("1700000000.00000011"), Decimal("1e-8")
+    with pytest.raises(InputError, match="relative to the start"):
+        record(*(start + k * step for k in range(4)))
+    assert record(*(k * step for k in range(4))) == 3e-8
+    with pytest.raises(InputError, match="strictly increasing"):
+        record(start, start + 2 * step, start + step, start + 1)
+
+
+def test_a_wide_float_time_is_subtracted_exactly():
     wide = np.longdouble("1700000000.000000110")
     from fractions import Fraction
     assert record(wide, 1700000000.0000002, 1700000000.0000005, 1700000001.0) == \
@@ -316,3 +319,29 @@ def test_times_closer_than_a_float_can_tell_apart_are_ordered_and_subtracted_exa
 def test_a_half_precision_record_longer_than_half_precision_can_hold():
     with np.errstate(over="raise"):
         assert record(*np.array([-40000, 0, 100, 40000], dtype=np.float16)) == 80000.0
+
+
+# -- review round 5 -----------------------------------------------------------------------------
+class LazyNumber:
+    """Like one element of a dask or xarray array, or a pint quantity."""
+
+    ndim, shape, magnitude = 0, (), 2.0
+
+    def __array__(self, dtype=None, copy=None):
+        return np.asarray(2.0, dtype=dtype)
+
+    def __float__(self):
+        return 2.0
+
+    def as_integer_ratio(self):
+        return 2, 1
+
+
+def test_numbers_of_other_libraries_are_refused_not_read():
+    rows = [list(r) for r in VALUES]
+    rows[1][0] = LazyNumber()
+    with pytest.raises(InputError, match="LazyNumber"):
+        assess_sample_points([dataclasses.replace(point(), tensors=rows)], LABELS, settings(), case_times=TIMES)
+    for times in ((0.0, 1.0, LazyNumber(), 4.0), (0.0, LazyNumber(), None, 4.0)):
+        with pytest.raises(InputError, match="LazyNumber"):
+            assess_sample_points([point()], LABELS, settings(duration=4.0), case_times=times)
