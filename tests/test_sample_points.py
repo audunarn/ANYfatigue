@@ -277,3 +277,42 @@ def test_the_record_length_is_exact_for_times_of_any_type():
 def test_times_that_are_not_plain_numbers_are_refused(wrap):
     with pytest.raises(InputError, match="time"):
         assess_sample_points([point()], LABELS, settings(duration=3.0), case_times=tuple(map(wrap, (0, 1, 2, 3))))
+
+
+# -- review round 4 -----------------------------------------------------------------------------
+class Lazy:
+    """Like a dask or xarray array: gives plain values to NumPy and forgets what was missing."""
+
+    ndim, shape = 2, (4, 6)
+
+    def __array__(self, dtype=None, copy=None):
+        return np.asarray(VALUES, dtype=dtype)
+
+    def __iter__(self):
+        return iter(VALUES)
+
+
+def test_only_numpy_arrays_and_sequences_are_taken_as_stress_histories():
+    with pytest.raises(InputError, match="Lazy"):
+        assess_sample_points([dataclasses.replace(point(), tensors=Lazy())], LABELS, settings(), case_times=TIMES)
+    for plain in (VALUES.tolist(), memoryview(VALUES), tuple(map(tuple, VALUES))):
+        got = assess_sample_points([dataclasses.replace(point(), tensors=plain)], LABELS, settings(), case_times=TIMES)
+        assert got.points[0].damage == assess_sample_points([point()], LABELS, settings(),
+                                                            case_times=TIMES).points[0].damage
+
+
+def test_times_closer_than_a_float_can_tell_apart_are_ordered_and_subtracted_exactly():
+    from decimal import Decimal
+    times = [Decimal("1700000000.00000011") + k * Decimal("1e-8") for k in range(4)]
+    assert record(*times) == 3e-8
+    with pytest.raises(InputError, match="increasing"):
+        record(times[0], times[2], times[1], times[3])
+    wide = np.longdouble("1700000000.000000110")
+    from fractions import Fraction
+    assert record(wide, 1700000000.0000002, 1700000000.0000005, 1700000001.0) == \
+        float(Fraction(1700000001.0) - Fraction(*wide.as_integer_ratio()))
+
+
+def test_a_half_precision_record_longer_than_half_precision_can_hold():
+    with np.errstate(over="raise"):
+        assert record(*np.array([-40000, 0, 100, 40000], dtype=np.float16)) == 80000.0

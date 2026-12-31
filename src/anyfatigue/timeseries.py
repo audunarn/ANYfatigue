@@ -161,18 +161,22 @@ class TimeSeriesSettings:
 
 
 def _has_masked(value: Any) -> bool:
-    """A masked entry anywhere in arrays and containers; ``np.asarray`` would drop the mask of an inner array."""
+    """A masked entry anywhere in NumPy arrays and sequences; ``np.asarray`` would drop the mask of an inner array.
+
+    Any other container (a lazy or labelled array) is refused: it may give NumPy plain values for missing ones.
+    """
 
     if isinstance(value, np.ndarray) and value.dtype != object:
         return bool(np.ma.is_masked(value))
     if np.ma.is_masked(value):
         return True
-    if isinstance(value, (str, bytes)) or getattr(value, "ndim", 1) == 0:
+    if isinstance(value, (str, bytes, memoryview)) or getattr(value, "ndim", 1) == 0:
         return False
-    try:
+    if isinstance(value, (np.ndarray, Sequence)):
         return any(_has_masked(v) for v in value)
-    except TypeError:
-        return False
+    if hasattr(value, "__iter__") or hasattr(value, "__array__"):
+        raise InputError(f"give a NumPy array or a sequence of numbers, not {type(value).__name__}")
+    return False
 
 
 def _is_real_number(value: Any) -> bool:
@@ -209,18 +213,21 @@ def _time(value: Any, block: LoadBlock) -> Any:
     return value[()] if isinstance(value, np.ndarray) else value
 
 
+def _exact(value: Any) -> Fraction:
+    value = value.item() if isinstance(value, np.integer) else value
+    return Fraction(*value.as_integer_ratio()) if hasattr(value, "as_integer_ratio") else Fraction(value)
+
+
 def _span(first: Any, last: Any) -> float:
     """``last - first``: in their own type for two NumPy floats of one type, else exact and rounded once."""
 
     if isinstance(first, np.floating) and type(first) is type(last):
-        return float(last - first)
-
-    def exact(value):
-        value = value.item() if isinstance(value, np.generic) else value
-        return Fraction(value if isinstance(value, (Decimal, Rational)) else float(value))
-
+        with np.errstate(over="ignore"):
+            native = float(last - first)
+        if math.isfinite(native):
+            return native
     try:
-        return float(exact(last) - exact(first))
+        return float(_exact(last) - _exact(first))
     except OverflowError:
         return math.inf
 
@@ -237,7 +244,7 @@ def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_tim
         raise InputError(f"block {block.name!r}: a load case appears twice")
     times = [None if case_times[r] is None else _time(case_times[r], block) for r in rows]
     have_times = all(t is not None for t in times)
-    known = [float(t) for t in times if t is not None]
+    known = [_exact(t) for t in times if t is not None]
     if any(b <= a for a, b in zip(known, known[1:])):
         raise InputError(
             f"block {block.name!r}: load cases must be in strictly increasing time order"
