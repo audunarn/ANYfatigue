@@ -159,7 +159,8 @@ class TimeSeriesSettings:
 
 
 _ARRAYS = (np.ndarray, np.memmap)  # exactly these: another array type may carry units or missing values
-_NUMBERS = {int, float, Decimal, Fraction, *(t for t in np.sctypeDict.values() if np.dtype(t).kind in "fiu")}
+_NUMPY_NUMBERS = {np.dtype(code).type for code in "bBhHiIlLqQefdg"}  # NumPy's own, not types other packages register
+_NUMBERS = {int, float, Decimal, Fraction} | _NUMPY_NUMBERS
 
 
 def _refuse_other_than_numbers(value: Any, what: str) -> None:
@@ -172,7 +173,7 @@ def _refuse_other_than_numbers(value: Any, what: str) -> None:
     if isinstance(value, np.ma.MaskedArray):
         raise InputError(f"{what}: masked arrays may have missing (masked) values or units; give plain arrays")
     if type(value) in _ARRAYS and value.dtype != object:
-        if value.dtype.kind not in "fiu":
+        if value.dtype.type not in _NUMPY_NUMBERS:
             raise InputError(f"{what} must be finite real numbers, not {value.dtype} values")
     elif type(value) in (*_ARRAYS, list, tuple):
         for v in value.flat if type(value) in _ARRAYS else value:

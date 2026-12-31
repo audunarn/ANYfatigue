@@ -414,3 +414,26 @@ def test_a_vanishing_direction_is_refused_also_when_numpy_raises():
     with np.errstate(all="raise"), pytest.raises(InputError):
         assess_sample_points([dataclasses.replace(point(), normal=np.array([0.0, 0.0, 1e-170]))], LABELS, settings(),
                              case_times=TIMES)
+
+
+# -- review round 9 -----------------------------------------------------------------------------
+def test_number_types_that_other_packages_register_with_numpy_are_refused():
+    import subprocess
+    import sys
+
+    code = """
+import numpy as np
+class GPa(np.float64):
+    unit = "GPa"
+np.sctypeDict["gpa"] = GPa
+from anyfatigue import timeseries
+from anyfatigue.errors import InputError
+timeseries._real([np.float32(1), np.longlong(2), np.intc(3), 4, 5.0], "values")
+timeseries._real(np.arange(3, dtype=np.uint16), "values")
+try:
+    timeseries._real([GPa(1.0)], "values")
+except InputError:
+    print("refused")
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "refused", done.stderr
