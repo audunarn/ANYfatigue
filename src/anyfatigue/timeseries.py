@@ -28,7 +28,10 @@ read-out is the same code.
 from __future__ import annotations
 
 import math
+from collections.abc import Set
 from dataclasses import dataclass, replace
+from decimal import Decimal
+from numbers import Real
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -156,15 +159,23 @@ class TimeSeriesSettings:
         )
 
 
+def _has_masked(value: Any) -> bool:
+    return bool(np.ma.is_masked(value)) or isinstance(value, (list, tuple)) and any(map(_has_masked, value))
+
+
 def _real(value: Any, what: str) -> np.ndarray:
     """``value`` as finite floats.  Missing (masked), complex and text values are refused, never converted."""
 
-    if np.ma.is_masked(value):
+    if _has_masked(value):
         raise InputError(f"{what}: a value is missing (masked)")
     try:
         a = np.asarray(value)
         if a.dtype.kind not in "fiuO":
             raise TypeError(f"{a.dtype} values")
+        if a.dtype.kind == "O":
+            wrong = [type(v).__name__ for v in a.flat if not isinstance(v, (Real, Decimal))]
+            if wrong:
+                raise TypeError(f"{wrong[0]} values")
         a = np.array(a, dtype=float)
     except (TypeError, ValueError, OverflowError) as error:
         raise InputError(f"{what} must be finite real numbers ({error})") from None
@@ -201,7 +212,9 @@ def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_tim
     if block.duration_s is not None:
         duration = float(block.duration_s)
     elif have_times:
-        duration = float(times[-1] - times[0])
+        # times of one type are subtracted in that type; NumPy would round a float beside a float32 to float32
+        first, last = times[0], times[-1]
+        duration = float(last - first) if type(first) is type(last) else float(last) - float(first)
     else:
         raise InputError(
             f"block {block.name!r}: give duration_s, or provide case times so the "
@@ -253,8 +266,10 @@ def assess_sample_points(
     """
 
     for name, value in (("case_labels", case_labels), ("case_times", () if case_times is None else case_times)):
-        if isinstance(value, str) or not hasattr(value, "__iter__"):
-            raise InputError(f"{name} must hold one entry per load case")
+        # a mapping or set has no certain order: a dict of times would be read as its keys
+        if (isinstance(value, (str, bytes, Mapping, Set)) or not hasattr(value, "__iter__")
+                or getattr(value, "ndim", 1) != 1):
+            raise InputError(f"{name} must be a list with one entry per load case")
     labels = tuple(str(c) for c in case_labels)
     if len(set(labels)) != len(labels):
         raise InputError("the load cases need distinct names")

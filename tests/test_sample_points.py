@@ -204,3 +204,40 @@ def test_labels_and_times_must_be_lists(labels, times):
 def test_directions_that_cannot_be_made_unit_length_are_refused(changes):
     with pytest.raises(InputError):
         assess_sample_points([dataclasses.replace(point(), **changes)], LABELS, settings(), case_times=TIMES)
+
+
+# -- review round 2 -----------------------------------------------------------------------------
+def objects(value):
+    a = np.zeros((4, 6), dtype=object)
+    a[1, 0] = value
+    return a
+
+
+@pytest.mark.parametrize("tensors", [list(masked(1, 0)), [list(r) for r in masked(1, 0)], objects(np.complex128(80j)),
+                                     objects(80j), objects("80"), objects(None), objects(np.array(80j))])
+def test_missing_and_complex_values_inside_lists_and_object_arrays_are_refused(tensors):
+    with pytest.raises(InputError):
+        assess_sample_points([dataclasses.replace(point(), tensors=tensors)], LABELS, settings(), case_times=TIMES)
+
+
+def test_an_object_array_of_real_numbers_is_ordinary():
+    want = assess_sample_points([point()], LABELS, settings(), case_times=TIMES).points[0].damage
+    got = assess_sample_points([dataclasses.replace(point(), tensors=VALUES.astype(object))], LABELS, settings(),
+                               case_times=TIMES).points[0].damage
+    assert got == want
+
+
+def test_times_of_mixed_precision_are_subtracted_in_full_precision():
+    from decimal import Decimal
+    start = 1700000063.0
+    for times, length in (((start, start + 17, start + 37, np.float32(1700000128.0)), 65.0),
+                          ((Decimal("0.2"), 1.0, 2.5, 4.1), 4.1 - 0.2)):
+        got = assess_sample_points([point()], LABELS, settings(), case_times=times)
+        assert got.points[0].parts[0].values["record_duration_s"] == length
+
+
+@pytest.mark.parametrize("times", [dict(enumerate(TIMES)), set(TIMES), np.array(4.0), np.array([TIMES]),
+                                   (0.0, np.array(1 + 0j, dtype=object), 2.5, 4.0)])
+def test_times_in_no_certain_order_or_shape_are_refused(times):
+    with pytest.raises(InputError):
+        assess_sample_points([point()], LABELS, settings(duration=4.0), case_times=times)
