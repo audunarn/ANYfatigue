@@ -451,7 +451,8 @@ def test_the_shell_route_keeps_its_record_length_for_valid_times_of_any_type():
     start = 1700000063.0
     for times in ((0.1, 1.0, 2.5, np.float32(4.1)), (np.float32(0.1), 1, 2.5, 4.1), (0, 1, 2, np.float16(4.1)),
                   (start, start + 17, start + 37, np.float32(1700000128.0)), (0.2, 1.0, 2.5, 4.1),
-                  tuple(Decimal(t) for t in ("0.2", "1", "2.5", "4.1")), tuple(np.array([1, 2, 3, 9], dtype=np.uint8))):
+                  tuple(Decimal(t) for t in ("0.2", "1", "2.5", "4.1")), tuple(np.array([1, 2, 3, 9], dtype=np.uint8)),
+                  (np.array(start, dtype=object), start + 17, start + 37, np.float32(1700000128.0))):
         assert shell_length(*times) == float(times[-1] - times[0])  # the expression on main
 
 

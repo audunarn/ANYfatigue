@@ -230,23 +230,23 @@ def _span(first: Any, last: Any) -> float:
         return math.inf
 
 
-def _span_as_before(first: Any, last: Any) -> float:
-    """``last - first`` as the shell route has always taken it, so that no earlier result changes.
+def _span_as_before(first: Any, last: Any) -> Optional[float]:
+    """``last - first`` of the times just as they were given, as the shell route has always taken it, so that no earlier result changes.
 
     Known limit: for times of different types (``float`` beside ``np.float32``) NumPy may round to the shorter
-    type.  :func:`_span` is exact; it is also used here when the plain difference is no positive finite number.
+    type.  ``None`` when the plain difference is no positive finite number: then :func:`_span` gives it exactly.
     """
 
     try:
         with np.errstate(all="ignore"):
             plain = float(last - first)
     except (TypeError, ArithmeticError):
-        return _span(first, last)
-    return plain if math.isfinite(plain) and plain > 0.0 else _span(first, last)
+        return None
+    return plain if math.isfinite(plain) and plain > 0.0 else None
 
 
 def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_times: Sequence[Optional[float]],
-                    span: Callable[[Any, Any], float] = _span):
+                    span_first: Callable[[Any, Any], Optional[float]] = lambda first, last: None):
     """Rows, times (or ``None``) and record duration of a block; only its own load cases are looked at.
 
     The times these cases do have must be finite and increasing, also when ``duration_s`` is given or other
@@ -270,7 +270,9 @@ def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_tim
     if block.duration_s is not None:
         duration = float(block.duration_s)
     elif have_times:
-        duration = span(times[0], times[-1])
+        duration = span_first(case_times[rows[0]], case_times[rows[-1]])
+        if duration is None:
+            duration = _span(times[0], times[-1])
     else:
         raise InputError(
             f"block {block.name!r}: give duration_s, or provide case times so the "
