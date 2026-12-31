@@ -159,6 +159,7 @@ class TimeSeriesSettings:
 
 
 _ARRAYS = (np.ndarray, np.memmap)  # exactly these: another array type may carry units or missing values
+_NUMBERS = {int, float, Decimal, Fraction, *(t for t in np.sctypeDict.values() if np.dtype(t).kind in "fiu")}
 
 
 def _refuse_other_than_numbers(value: Any, what: str) -> None:
@@ -176,8 +177,7 @@ def _refuse_other_than_numbers(value: Any, what: str) -> None:
     elif type(value) in (*_ARRAYS, list, tuple):
         for v in value.flat if type(value) in _ARRAYS else value:
             _refuse_other_than_numbers(v, what)
-    elif type(value) not in (int, float, Decimal, Fraction) and not (
-            isinstance(value, np.generic) and value.dtype.kind in "fiu"):
+    elif type(value) not in _NUMBERS:
         raise InputError(f"{what} must be NumPy arrays or lists of finite real numbers, not {type(value).__name__}")
 
 
@@ -198,13 +198,15 @@ def _real(value: Any, what: str) -> np.ndarray:
     return a
 
 
-def _time(value: Any, block: LoadBlock) -> Any:
+def _time(value: Any, where: str) -> Any:
     """``value`` itself once it is one finite real number, taken out of a zero-dimensional array."""
 
-    if _real(value, f"block {block.name!r}: a case time").ndim:
-        raise InputError(f"block {block.name!r}: a case time must be one number")
-    while isinstance(value, np.ndarray):
+    if _real(value, f"{where}: a case time").ndim:
+        raise InputError(f"{where}: a case time must be one number")
+    while isinstance(value, np.ndarray) and value.ndim == 0:
         value = value[()]
+    if type(value) not in _NUMBERS:
+        raise InputError(f"{where}: a case time must be one number")
     return value
 
 
@@ -237,7 +239,7 @@ def _block_geometry(block: LoadBlock, case_index: Callable[[str], int], case_tim
     rows = [case_index(c) for c in block.cases]
     if len(set(rows)) != len(rows):
         raise InputError(f"block {block.name!r}: a load case appears twice")
-    times = [None if case_times[r] is None else _time(case_times[r], block) for r in rows]
+    times = [None if case_times[r] is None else _time(case_times[r], f"block {block.name!r}") for r in rows]
     have_times = all(t is not None for t in times)
     known = [_exact(t) for t in times if t is not None]
     if any(b <= a for a, b in zip(known, known[1:])):
@@ -309,7 +311,7 @@ def assess_sample_points(
     labels = tuple(str(c) for c in case_labels)
     for time in case_times if case_times is not None else ():
         if time is not None:  # also the times no block uses
-            _real(time, "case_times: a case time")
+            _time(time, "case_times")
     if len(set(labels)) != len(labels):
         raise InputError("the load cases need distinct names")
     times = (None,) * len(labels) if case_times is None else tuple(case_times)

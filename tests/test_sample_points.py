@@ -383,12 +383,15 @@ def test_wrappers_and_number_types_that_can_carry_units_are_refused():
     class GPa(float):
         unit = "GPa"
 
+    class NumpyGPa(np.float64):
+        unit = "GPa"
+
     class Histories(list):
         unit = "GPa"
 
     small = VALUES / 1000
     for tensors in (np.ma.masked_invalid(small.view(Gigapascal)), np.ma.array(small), Histories(small.tolist()),
-                    [[GPa(v) for v in row] for row in small]):
+                    [[GPa(v) for v in row] for row in small], [[NumpyGPa(v) for v in row] for row in small]):
         with pytest.raises(InputError):
             assess_sample_points([dataclasses.replace(point(), tensors=tensors)], LABELS, settings(), case_times=TIMES)
     with pytest.raises(InputError):
@@ -399,7 +402,10 @@ def test_a_foreign_time_and_an_unusable_time_no_block_uses_are_refused():
     class Foreign:
         _mask = None
 
-    for bad in (Foreign(), "later", float("nan")):
+    wrapped = np.empty((), dtype=object)
+    wrapped[()] = np.array([1.0])
+
+    for bad in (Foreign(), "later", float("nan"), [1.0, 2.0], wrapped):
         with pytest.raises(InputError, match="time"):
             assess_sample_points([point()], LABELS, settings(cases=("A", "C")), case_times=(0.0, bad, 2.5, 4.0))
 
