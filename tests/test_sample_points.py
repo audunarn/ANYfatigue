@@ -437,3 +437,27 @@ except InputError:
 """
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     assert done.stdout.strip() == "refused", done.stderr
+
+
+def shell_length(*times):
+    stress = source()
+    stress.case_times = times
+    location = ElementLocation((1,), weld_direction=(0.0, 1.0, 0.0))
+    return assess_time_series(stress, [location], settings()).points[0].parts[0].values["record_duration_s"]
+
+
+def test_the_shell_route_keeps_its_record_length_for_valid_times_of_any_type():
+    from decimal import Decimal
+    start = 1700000063.0
+    for times in ((0.1, 1.0, 2.5, np.float32(4.1)), (np.float32(0.1), 1, 2.5, 4.1), (0, 1, 2, np.float16(4.1)),
+                  (start, start + 17, start + 37, np.float32(1700000128.0)), (0.2, 1.0, 2.5, 4.1),
+                  tuple(Decimal(t) for t in ("0.2", "1", "2.5", "4.1")), tuple(np.array([1, 2, 3, 9], dtype=np.uint8))):
+        assert shell_length(*times) == float(times[-1] - times[0])  # the expression on main
+
+
+def test_the_shell_route_is_exact_where_the_plain_difference_fails():
+    from decimal import Decimal
+    assert shell_length(*np.array([-60, 0, 50, 90], dtype=np.int8)) == 150.0
+    assert shell_length(Decimal("0.5"), 1.0, 2.5, 4.0) == 3.5
+    with np.errstate(over="raise"):
+        assert shell_length(*np.array([-40000, 0, 100, 40000], dtype=np.float16)) == 80000.0
