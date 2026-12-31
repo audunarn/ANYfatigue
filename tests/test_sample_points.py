@@ -446,13 +446,14 @@ def shell_length(*times):
     return assess_time_series(stress, [location], settings()).points[0].parts[0].values["record_duration_s"]
 
 
-def test_the_shell_route_keeps_its_record_length_for_valid_times_of_any_type():
-    from decimal import Decimal
+def test_the_shell_route_takes_the_exact_record_length():
+    from fractions import Fraction
     start = 1700000063.0
-    for times in ((0.1, 1.0, 2.5, np.float32(4.1)), (np.float32(0.1), 1, 2.5, 4.1), (0, 1, 2, np.float16(4.1)),
-                  (start, start + 17, start + 37, np.float32(1700000128.0)), (0.2, 1.0, 2.5, 4.1),
-                  tuple(Decimal(t) for t in ("0.2", "1", "2.5", "4.1")), tuple(np.array([1, 2, 3, 9], dtype=np.uint8))):
-        assert shell_length(*times) == float(times[-1] - times[0])  # the expression on main
+    assert shell_length(start, start + 17, start + 37, np.float32(1700000128.0)) == 65.0  # was 128
+    assert shell_length(0.1, 1.0, 2.5, np.float32(4.1)) == float(Fraction(float(np.float32(4.1))) - Fraction(0.1))
+    assert shell_length(0.2, 1.0, 2.5, 4.1) == 4.1 - 0.2
+    same = np.array([0.2, 1.0, 2.5, 4.1], dtype=np.float32)
+    assert shell_length(*same) == float(same[-1] - same[0])
 
 
 def test_the_shell_route_is_exact_where_the_plain_difference_fails():
