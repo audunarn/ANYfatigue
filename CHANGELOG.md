@@ -9,9 +9,12 @@
   out of order (also when another case has none), or when its record is endless. Before, a NaN between good
   times was ignored, one missing time switched off the order check, and an endless record gave zero damage.
 - Changed result: `assess_time_series` takes the exact record length when the first and last case times have
-  different number types (for example `float` beside `np.float32`). NumPy rounded both to the shorter type, which
-  could give a wrong length and a false pass. `Decimal` times are subtracted exactly
-  too, no longer rounded to the active decimal precision. Records of one NumPy or Python float type are unchanged.
+  different number types (for example `float` beside `np.float32`). NumPy could round both to the shorter type and
+  give a wrong length, and damage follows one over the length. With clock times near 1.7e9 s, a 65 s record was
+  taken as 128 s: usage 0.704 (pass) is now 1.387 (fail). For ordinary times the change is small: up to about
+  0.001 % in damage with `np.float32` and up to about 2.4 % with `np.float16`, up or down, in our examples. `Decimal`
+  times are subtracted exactly too, no longer rounded to the active decimal precision. When all times are of one
+  Python or NumPy float type, this changes nothing.
 - Add the `fatigue` provider for the `anyxmcp` host (`anyfatigue.mcp_provider`): S-N curves,
   allowable cycles, Miner damage and the simplified Weibull method.
 - Add opt-in fixed-plane normal-master/global-shear-range shell fatigue, explicit gamma and
