@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add `assess_sample_points` (`anyfatigue.timeseries`): rainflow damage from stress histories that are
+  ready, for example hot-spot stresses read from a solid model. Same steps and result as
+  `assess_time_series`.
+- A load block is refused when a case time is not a finite real number, when the times it does have are
+  out of order (also when another case has none), or when its record is endless. Before, a NaN between good
+  times was ignored, one missing time switched off the order check, and an endless record gave zero damage.
+- Known limit of `assess_time_series`: when the first and last case times have different number types (for
+  example `float` beside `np.float32`), NumPy rounds both to the shorter type, which can give a wrong record
+  length for large clock times. Give all times as `float`. `assess_sample_points` subtracts mixed types exactly.
 - Add the `fatigue` provider for the `anyxmcp` host (`anyfatigue.mcp_provider`): S-N curves,
   allowable cycles, Miner damage and the simplified Weibull method.
 - Add opt-in fixed-plane normal-master/global-shear-range shell fatigue, explicit gamma and
